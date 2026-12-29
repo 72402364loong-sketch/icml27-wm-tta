@@ -1,0 +1,77 @@
+defaults:
+  - _self_
+
+hydra:
+  run:
+    dir: eval_outputs/${replace_slash:${model_name}}/phase1_${planner.adapt.mode}_seed${seed}
+  sweep:
+    dir: eval_outputs/${replace_slash:${model_name}}/phase1_${planner.adapt.mode}_seed${seed}
+    subdir: ${hydra.job.num}
+
+ckpt_base_path: ./checkpoints/mediummaze_dynamics_shift
+model_name: mediummaze_dynamics_shift
+model_epoch: latest
+
+# Locked 3-seed protocol: 53, 59, 61 (matches first 3 seeds of upstream ALRA 5-seed runs)
+seed: 53
+n_evals: 50
+goal_source: 'hard'
+eval_data_path: ./data/point_maze_medium
+eval_use_frame_files: false
+env_kwargs_override: null
+use_single_serial_env: true   # Single MuJoCo instance: safe on Colab + enables counterfactual probe
+skip_final_replay: true       # Exact with resume & shift_stream; avoids redundant 2nd rollout
+goal_H: 50
+n_plot_samples: 0
+decode_for_viz: false
+num_start_frames: 1
+debug_dset_init: false
+wandb_logging: false
+
+objective:
+  _target_: planning.objectives.create_objective_fn
+  alpha: 0
+  base: 2
+  mode: all
+
+planner:
+  _target_: planning.adajepa_mpc.AdaJEPAMPCPlanner
+  max_iter: 20
+  n_taken_actions: 5
+  resume: true
+  shift_stream: null
+
+  adapt:
+    mode: residual                 # layer | residual | shift_online | sft_jepa
+    lr: 1e-2
+    steps: 1
+    optimizer: adam
+    finetune_every: 1
+    replay_buffer: recent5
+    finetune_encoder: true
+    encoder_lr: 1e-5
+    last_layer_only: true
+    predictor_block: last          # last | first
+    encoder_last_layer_only: true
+    shift_ema: 0.7                 # used by shift_online & sft_jepa fast learner
+    lora_rank: 8                   # used by sft_jepa slow learner
+    lora_alpha: 16.0
+    reset_slow_each_episode: false
+
+  probe:
+    enabled: true
+    every: 2                       # probe every 2 MPC iterations (10 probes/ep, <0.25s total/ep)
+    n_fan: 16
+    render_latent: true
+
+  reuse_actions: true
+
+  sub_planner:
+    target: planning.cem.CEMPlanner
+    horizon: 25
+    topk: 30
+    num_samples: 200
+    var_scale: 1
+    opt_steps: 10
+    eval_every: -1
+  name: phase1_killgate_maze

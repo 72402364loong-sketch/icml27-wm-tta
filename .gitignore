@@ -1,0 +1,16 @@
+# Reference repos and large artifacts
+refs/
+checkpoints/
+data/
+eval_outputs/
+outputs/
+wandb/
+.venv/
+__pycache__/
+*.pyc
+*.pth
+*.ckpt
+*.pkl
+*.mp4
+*.gif
+.DS_Store

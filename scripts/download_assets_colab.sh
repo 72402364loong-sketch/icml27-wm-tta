@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# One-time download of AdaJEPA / ALRA zip archives into Google Drive,
+# plus fast local unzip into /content/assets for zero Drive FUSE I/O lag.
+set -euo pipefail
+
+DRIVE_ROOT="${DRIVE_ROOT:-/content/drive/MyDrive/icml27_wm_tta}"
+DRIVE_ASSETS="${DRIVE_ROOT}/assets"
+LOCAL_ASSETS="${LOCAL_ASSETS:-/content/assets}"
+WORK_REPO="${WORK_REPO:-/content/alra}"
+
+mkdir -p "${DRIVE_ASSETS}/checkpoints" "${DRIVE_ASSETS}/data" "${DRIVE_ROOT}/runs"
+mkdir -p "${LOCAL_ASSETS}/checkpoints" "${LOCAL_ASSETS}/data"
+
+CKPT_FOLDER_URL="https://drive.google.com/drive/folders/11IVDIrVDU6W47txR_ku1RkhRUj9F4ybs?usp=sharing"
+MAZE_DATA_URL="https://drive.google.com/drive/folders/1qbPO9MK7LwX2GBQq-fP_xXoy82wYlkde?usp=sharing"
+
+if [ ! -f "${DRIVE_ASSETS}/checkpoints/checkpoints/mediummaze_dynamics_shift.zip" ]; then
+    echo "=== Downloading AdaJEPA/ALRA checkpoints zip folder to Drive ==="
+    gdown --folder "${CKPT_FOLDER_URL}" -O "${DRIVE_ASSETS}/checkpoints" --remaining-ok
+else
+    echo "Found cached Drive checkpoint zips."
+fi
+
+if [ ! -f "${DRIVE_ASSETS}/data/data/point_maze_medium_states.zip" ]; then
+    echo "=== Downloading PointMaze-Medium data zip folder to Drive ==="
+    gdown --folder "${MAZE_DATA_URL}" -O "${DRIVE_ASSETS}/data" --remaining-ok
+else
+    echo "Found cached Drive data zips."
+fi
+
+echo "=== Unzipping PointMaze checkpoint & eval data to fast local SSD (${LOCAL_ASSETS}) ==="
+if [ ! -f "${LOCAL_ASSETS}/checkpoints/mediummaze_dynamics_shift/hydra.yaml" ]; then
+    unzip -qo "${DRIVE_ASSETS}/checkpoints/checkpoints/mediummaze_dynamics_shift.zip" -d "${LOCAL_ASSETS}/checkpoints"
+fi
+
+if [ ! -d "${LOCAL_ASSETS}/data/point_maze_medium" ]; then
+    mkdir -p "${LOCAL_ASSETS}/data/_tmp_pm"
+    unzip -qo "${DRIVE_ASSETS}/data/data/point_maze_medium_states.zip" -d "${LOCAL_ASSETS}/data/_tmp_pm"
+    # Handle whether the zip contains a top-level folder or direct files (states.pth, val/, etc.)
+    if [ -d "${LOCAL_ASSETS}/data/_tmp_pm/point_maze_medium" ]; then
+        mv "${LOCAL_ASSETS}/data/_tmp_pm/point_maze_medium" "${LOCAL_ASSETS}/data/point_maze_medium"
+        rm -rf "${LOCAL_ASSETS}/data/_tmp_pm"
+    elif [ -d "${LOCAL_ASSETS}/data/_tmp_pm/point_maze_medium_states" ]; then
+        mv "${LOCAL_ASSETS}/data/_tmp_pm/point_maze_medium_states" "${LOCAL_ASSETS}/data/point_maze_medium"
+        rm -rf "${LOCAL_ASSETS}/data/_tmp_pm"
+    else
+        mv "${LOCAL_ASSETS}/data/_tmp_pm" "${LOCAL_ASSETS}/data/point_maze_medium"
+    fi
+fi
+
+if [ -d "${WORK_REPO}" ]; then
+    rm -rf "${WORK_REPO}/checkpoints" "${WORK_REPO}/data"
+    ln -sfn "${LOCAL_ASSETS}/checkpoints" "${WORK_REPO}/checkpoints"
+    ln -sfn "${LOCAL_ASSETS}/data" "${WORK_REPO}/data"
+fi
+
+echo "=== Verified local paths ==="
+ls -la "${LOCAL_ASSETS}/checkpoints/mediummaze_dynamics_shift"
+ls -la "${LOCAL_ASSETS}/data/point_maze_medium"
