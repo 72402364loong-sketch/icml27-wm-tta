@@ -134,6 +134,8 @@ class CounterfactualDiagnosticProbe:
     ) -> dict:
         """Run K counterfactual 1-chunk rollouts in both adapted WM and true env (state restored)."""
         raw_env = getattr(env_proxy, "_env", None)
+        if raw_env is not None:
+            raw_env = getattr(raw_env, "unwrapped", raw_env)
         if raw_env is None or not hasattr(raw_env, "probe_action_fan"):
             return {}
 

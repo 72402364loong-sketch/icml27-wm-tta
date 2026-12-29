@@ -236,10 +236,7 @@ class MazeEnv(mujoco_env.MujocoEnv, utils.EzPickle, offline_env.OfflineEnv):
         with model.asfile() as f:
             mujoco_env.MujocoEnv.__init__(self, model_path=f.name, frame_skip=5)
         utils.EzPickle.__init__(self)
-        # Store canonical unscaled (1.0x) MuJoCo dynamics arrays for dynamic regime switches
-        self._unit_dof_damping = self.model.dof_damping.copy() / max(self._init_damping_scale, 1e-8)
-        self._unit_body_mass = self.model.body_mass.copy() / max(self._init_density_scale, 1e-8)
-        self._unit_body_inertia = self.model.body_inertia.copy() / max(self._init_density_scale, 1e-8)
+        self._ensure_unit_dynamics()
         self._apply_static_shift_params()
         
         if self.return_value == 'obs':
@@ -266,8 +263,16 @@ class MazeEnv(mujoco_env.MujocoEnv, utils.EzPickle, offline_env.OfflineEnv):
         self.reset_to_state = None
         
             
+    def _ensure_unit_dynamics(self):
+        """Lazily snapshot canonical 1.0x MuJoCo arrays (MujocoEnv.__init__ invokes step() early)."""
+        if not hasattr(self, "_unit_dof_damping"):
+            self._unit_dof_damping = self.model.dof_damping.copy() / max(self._init_damping_scale, 1e-8)
+            self._unit_body_mass = self.model.body_mass.copy() / max(self._init_density_scale, 1e-8)
+            self._unit_body_inertia = self.model.body_inertia.copy() / max(self._init_density_scale, 1e-8)
+
     def _apply_static_shift_params(self):
         """Apply episode-level mass/damping shift parameters onto MuJoCo model arrays."""
+        self._ensure_unit_dynamics()
         dens = float(self._shift_cfg["density_scale"])
         damp = float(self._shift_cfg["damping_scale"])
         self.model.body_mass[:] = self._unit_body_mass * dens
@@ -297,6 +302,7 @@ class MazeEnv(mujoco_env.MujocoEnv, utils.EzPickle, offline_env.OfflineEnv):
 
     def _transform_action_and_apply_physics(self, action):
         """Apply Tier 1-3 controlled physics shifts before stepping MuJoCo."""
+        self._ensure_unit_dynamics()
         cfg = self._shift_cfg
         act = np.clip(np.asarray(action, dtype=np.float64), -1.0, 1.0)
 

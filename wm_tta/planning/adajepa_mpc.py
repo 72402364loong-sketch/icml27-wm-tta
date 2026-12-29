@@ -166,6 +166,8 @@ class AdaJEPAMPCPlanner(MPCPlanner):
         name = entry.get("name", f"regime_{sample_idx % len(self.shift_stream)}")
         params = {k: v for k, v in entry.items() if k != "name"}
         raw_env = getattr(env_proxy, "_env", None)
+        if raw_env is not None:
+            raw_env = getattr(raw_env, "unwrapped", raw_env)
         if raw_env is not None and hasattr(raw_env, "set_shift_params"):
             raw_env.set_shift_params(params)
         self._cur_episode_shift_name = name
