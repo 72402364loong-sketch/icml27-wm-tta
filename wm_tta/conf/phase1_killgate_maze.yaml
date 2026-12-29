@@ -40,6 +40,7 @@ planner:
   n_taken_actions: 5
   resume: true
   shift_stream: null
+  shift_stream_block_size: 1
 
   adapt:
     mode: residual                 # layer | residual | shift_online | sft_jepa
@@ -62,6 +63,7 @@ planner:
     enabled: true
     every: 2                       # probe every 2 MPC iterations (10 probes/ep, <0.25s total/ep)
     n_fan: 16
+    horizon_chunks: 5              # matches n_taken_actions=5 (25 env steps) for multi-step warping
     render_latent: true
 
   reuse_actions: true

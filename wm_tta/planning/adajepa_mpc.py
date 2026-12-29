@@ -23,12 +23,21 @@ log = logging.getLogger(__name__)
 
 
 class AdaJEPAMPCPlanner(MPCPlanner):
-    def __init__(self, adapt=None, probe=None, shift_stream=None, resume=True, **kwargs):
+    def __init__(
+        self,
+        adapt=None,
+        probe=None,
+        shift_stream=None,
+        shift_stream_block_size: int = 1,
+        resume=True,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         adapt = dict(adapt) if adapt else {}
         probe = dict(probe) if probe else {}
         self.resume = bool(resume)
         self.shift_stream = list(shift_stream) if shift_stream else None
+        self.shift_stream_block_size = max(1, int(shift_stream_block_size))
         self.adajepa_finetune_every = adapt.get("finetune_every", 1)
         self.replay_mode, self.replay_size = self._parse_replay_buffer(adapt.get("replay_buffer", False))
         self.adapt_mode = adapt.get("mode", "layer")
@@ -88,6 +97,7 @@ class AdaJEPAMPCPlanner(MPCPlanner):
                 objective_fn=self.objective_fn,
                 frameskip=self.evaluator.frameskip,
                 n_fan=int(probe.get("n_fan", 16)),
+                horizon_chunks=int(probe.get("horizon_chunks", 5)),
                 render_latent=bool(probe.get("render_latent", True)),
             )
             if self.probe_enabled
@@ -162,8 +172,9 @@ class AdaJEPAMPCPlanner(MPCPlanner):
         if not self.shift_stream:
             self._cur_episode_shift_name = None
             return
-        entry = self.shift_stream[sample_idx % len(self.shift_stream)]
-        name = entry.get("name", f"regime_{sample_idx % len(self.shift_stream)}")
+        block_idx = sample_idx // self.shift_stream_block_size
+        entry = self.shift_stream[block_idx % len(self.shift_stream)]
+        name = entry.get("name", f"regime_{block_idx % len(self.shift_stream)}")
         params = {k: v for k, v in entry.items() if k != "name"}
         raw_env = getattr(env_proxy, "_env", None)
         if raw_env is not None:

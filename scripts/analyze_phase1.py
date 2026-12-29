@@ -81,13 +81,17 @@ def summarize_run(recs):
     # Diagnostic means across active vs stuck iterations
     rho_lat_all, rho_phys_all = [], []
     rho_lat_active, rho_lat_stuck = [], []
-    mse_in, mse_out = [], []
-    erank_2d, cos_conc = [], []
+    mse_in, mse_out, mse_all = [], [], []
+    erank_2d, erank_net2d, erank_chunk, cos_conc = [], [], [], []
     cf_disp, lat_std = [], []
     stuck_frac_num, stuck_frac_den = 0, 0
     fail_loss_drop, fail_total = 0, 0
+    by_regime = {}
 
     for ep_id, (succ, steps) in eps.items():
+        reg = steps[0].get("shift_regime") if steps else None
+        if reg is not None:
+            by_regime.setdefault(reg, []).append(1.0 if succ else 0.0)
         losses = [s["adajepa/pred_loss"] for s in steps if "adajepa/pred_loss" in s]
         if not succ and len(losses) >= 6:
             fail_total += 1
@@ -111,8 +115,14 @@ def summarize_run(recs):
                 mse_in.append(s["cf/mse_vis_in_cone"])
             if "cf/mse_vis_out_of_cone" in s:
                 mse_out.append(s["cf/mse_vis_out_of_cone"])
+            if "cf/mse_vis_all" in s:
+                mse_all.append(s["cf/mse_vis_all"])
             if "exc/eff_rank_2d" in s:
                 erank_2d.append(s["exc/eff_rank_2d"])
+            if "exc/eff_rank_net2d" in s:
+                erank_net2d.append(s["exc/eff_rank_net2d"])
+            if "exc/eff_rank_chunk" in s:
+                erank_chunk.append(s["exc/eff_rank_chunk"])
             if "exc/cos_conc" in s:
                 cos_conc.append(s["exc/cos_conc"])
             if "cf/phys_disp_mean" in s:
@@ -129,13 +139,17 @@ def summarize_run(recs):
         "rho_lat_active": safe_mean(rho_lat_active),
         "rho_lat_stuck": safe_mean(rho_lat_stuck),
         "rho_phys": safe_mean(rho_phys_all),
+        "mse_all": safe_mean(mse_all),
         "warp_ratio": warp_ratio,
         "erank_2d": safe_mean(erank_2d),
+        "erank_net2d": safe_mean(erank_net2d) if erank_net2d else safe_mean(erank_2d),
+        "erank_chunk": safe_mean(erank_chunk),
         "cos_conc": safe_mean(cos_conc),
         "cf_disp": safe_mean(cf_disp),
         "lat_std": safe_mean(lat_std),
         "stuck_pct": (100.0 * stuck_frac_num / stuck_frac_den) if stuck_frac_den else float("nan"),
         "fail_loss_drop": f"{fail_loss_drop}/{fail_total}",
+        "by_regime": {k: statistics.mean(v) * 100.0 for k, v in by_regime.items()},
     }
 
 
@@ -176,7 +190,7 @@ def main():
         frozen = summaries.get("frozen")
         header = (
             f"{'Method':<14} {'N':>4} {'SR(%)':>6} {'ΔFrozen [95% CI]':>22} "
-            f"{'ρ_lat':>6} {'ρ_act':>6} {'ρ_phys':>6} {'Warp':>6} {'eRank':>6} {'Stuck%':>6} {'cfDisp':>6} {'FailDrop':>9}"
+            f"{'ρ_lat':>6} {'ρ_phys':>6} {'cfMSE':>6} {'Warp':>6} {'eRkN':>5} {'eRkC':>5} {'Stuck%':>6} {'cfDisp':>6} {'FailDrop':>9}"
         )
         print(header)
         print("-" * len(header))
@@ -194,10 +208,18 @@ def main():
                     ci_str = f"{d:+5.1f} [{lo:+5.1f},{hi:+5.1f}]"
             print(
                 f"{m:<14} {st['n_eps']:>4d} {st['sr']:>6.1f} {ci_str:>22} "
-                f"{st['rho_lat']:>6.3f} {st['rho_lat_active']:>6.3f} {st['rho_phys']:>6.3f} "
-                f"{st['warp_ratio']:>6.2f} {st['erank_2d']:>6.2f} {st['stuck_pct']:>6.1f} "
-                f"{st['cf_disp']:>6.3f} {st['fail_loss_drop']:>9}"
+                f"{st['rho_lat']:>6.3f} {st['rho_phys']:>6.3f} {st['mse_all']:>6.3f} "
+                f"{st['warp_ratio']:>6.2f} {st['erank_net2d']:>5.2f} {st['erank_chunk']:>5.2f} "
+                f"{st['stuck_pct']:>6.1f} {st['cf_disp']:>6.3f} {st['fail_loss_drop']:>9}"
             )
+        # Optional per-regime breakdown (for tier3_stream)
+        regimes = sorted({reg for st in summaries.values() if st for reg in st["by_regime"]})
+        if regimes:
+            print("  Per-regime SR(%): " + " | ".join(regimes))
+            for m, st in summaries.items():
+                if st and st["by_regime"]:
+                    vals = " | ".join(f"{st['by_regime'].get(r, float('nan')):5.1f}" for r in regimes)
+                    print(f"    {m:<14}: {vals}")
 
 
 if __name__ == "__main__":

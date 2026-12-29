@@ -38,6 +38,8 @@ def compute_excitation_metrics(act_buffer: list, preprocessor, frameskip: int) -
             "exc/buffer_chunks": 0,
             "exc/eff_rank_2d": 0.0,
             "exc/cond_2d": 0.0,
+            "exc/eff_rank_net2d": 0.0,
+            "exc/cos_conc_net2d": 0.0,
             "exc/eff_rank_chunk": 0.0,
             "exc/cos_conc": 0.0,
             "exc/act_norm_mean": 0.0,
@@ -47,26 +49,33 @@ def compute_excitation_metrics(act_buffer: list, preprocessor, frameskip: int) -
     chunks_np = chunks[0].numpy()  # (M, F*d)
     erank_chunk, _ = compute_effective_rank(chunks_np)
 
-    # Unnormalize to raw 2D env actions: (M*F, d)
+    # Unnormalize to raw 2D env actions: (M*F, d) and net chunk thrust: (M, d)
     raw_seq = rearrange(chunks, "b t (f d) -> b (t f) d", f=frameskip)
     raw_2d = preprocessor.denormalize_actions(raw_seq)[0].numpy()  # (M*F, 2)
     erank_2d, cond_2d = compute_effective_rank(raw_2d)
 
+    net_2d = raw_2d.reshape(chunks_np.shape[0], frameskip, -1).mean(axis=1)  # (M, 2)
+    erank_net2d, _ = compute_effective_rank(net_2d)
+
+    def _mean_cos_conc(vecs: np.ndarray) -> float:
+        ns = np.linalg.norm(vecs, axis=-1)
+        v = ns > 1e-5
+        if np.sum(v) >= 2:
+            u = vecs[v] / ns[v, None]
+            n_u = u.shape[0]
+            return float((np.sum(np.sum(u, axis=0) ** 2) - n_u) / (n_u * (n_u - 1)))
+        return 1.0
+
     norms = np.linalg.norm(raw_2d, axis=-1)
-    valid = norms > 1e-5
-    if np.sum(valid) >= 2:
-        unit = raw_2d[valid] / norms[valid, None]
-        # Mean pairwise cosine similarity = (||sum u_i||^2 - N) / (N*(N-1))
-        n_u = unit.shape[0]
-        sum_norm_sq = float(np.sum(np.sum(unit, axis=0) ** 2))
-        cos_conc = (sum_norm_sq - n_u) / (n_u * (n_u - 1))
-    else:
-        cos_conc = 1.0
+    cos_conc = _mean_cos_conc(raw_2d)
+    cos_conc_net2d = _mean_cos_conc(net_2d)
 
     return {
         "exc/buffer_chunks": int(chunks_np.shape[0]),
         "exc/eff_rank_2d": float(erank_2d),
         "exc/cond_2d": float(min(cond_2d, 1e6)),
+        "exc/eff_rank_net2d": float(erank_net2d),
+        "exc/cos_conc_net2d": float(cos_conc_net2d),
         "exc/eff_rank_chunk": float(erank_chunk),
         "exc/cos_conc": float(cos_conc),
         "exc/act_norm_mean": float(np.mean(norms)),
@@ -104,6 +113,7 @@ class CounterfactualDiagnosticProbe:
         objective_fn,
         frameskip: int = 5,
         n_fan: int = 16,
+        horizon_chunks: int = 5,
         render_latent: bool = True,
     ):
         self.wm = wm
@@ -111,6 +121,7 @@ class CounterfactualDiagnosticProbe:
         self.objective_fn = objective_fn
         self.frameskip = int(frameskip)
         self.n_fan = int(n_fan)
+        self.horizon_chunks = max(1, int(horizon_chunks))
         self.render_latent = bool(render_latent)
         self.device = next(wm.parameters()).device
 
@@ -141,8 +152,9 @@ class CounterfactualDiagnosticProbe:
 
         fan_2d = build_counterfactual_action_fan(last_action_2d=last_action_2d, n_fan=self.n_fan)
         K = fan_2d.shape[0]
-        # Repeat each 2D constant action over `frameskip` env sub-steps -> (K, frameskip, 2)
-        env_actions = np.repeat(fan_2d[:, None, :], self.frameskip, axis=1)
+        H = self.horizon_chunks
+        # Repeat each 2D constant action over H * frameskip env sub-steps -> (K, H*frameskip, 2)
+        env_actions = np.repeat(fan_2d[:, None, :], H * self.frameskip, axis=1)
 
         # 1) Ground-truth simulator counterfactual rollout (zero side-effect on real trajectory)
         true_final_obses, true_final_states = raw_env.probe_action_fan(
@@ -152,10 +164,12 @@ class CounterfactualDiagnosticProbe:
             render=self.render_latent,
         )
 
-        # 2) Adapted world model counterfactual rollout (1 batched GPU call of size K)
+        # 2) Adapted world model counterfactual rollout (1 batched GPU call of size K, H autoregressive steps)
         env_actions_t = torch.from_numpy(env_actions).float()
-        norm_actions = self.preprocessor.normalize_actions(env_actions_t)  # (K, frameskip, 2)
-        wm_actions = rearrange(norm_actions, "k f d -> k 1 (f d)").to(self.device)  # (K, 1, 10)
+        norm_actions = self.preprocessor.normalize_actions(env_actions_t)  # (K, H*frameskip, 2)
+        wm_actions = rearrange(
+            norm_actions, "k (h f) d -> k h (f d)", h=H, f=self.frameskip
+        ).to(self.device)  # (K, H, 10)
 
         trans_obs_0 = move_to_device(self.preprocessor.transform_obs(cur_obs), self.device)
         trans_obs_g = move_to_device(self.preprocessor.transform_obs(obs_g), self.device)

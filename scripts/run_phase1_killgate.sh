@@ -53,9 +53,11 @@ run_one() {
             shift_args=(++env_kwargs_override.spatial_damping_scale=50.0 ++env_kwargs_override.spatial_split_x=3.5)
             ;;
         tier3_stream)
-            # Alternating 4-regime non-stationary stream across episodes (tests Slow LoRA negative transfer)
+            # Block-switched 4-regime non-stationary stream (10 eps/block across 50 eps -> 4 regime boundaries)
+            # Lets Slow LoRA converge inside each block, then sharply tests cross-boundary negative transfer.
             shift_args=(
-                '++planner.shift_stream=[{name:damp50,damping_scale:50.0},{name:dens02,density_scale:0.2},{name:force,const_force_x:0.35,const_force_y:-0.35},{name:rot45,action_rot_deg:45.0}]'
+                '++planner.shift_stream_block_size=10'
+                '++planner.shift_stream=[{name:damp50,damping_scale:50.0},{name:rot45,action_rot_deg:45.0},{name:dens02,density_scale:0.2},{name:force,const_force_x:0.35,const_force_y:-0.35}]'
             )
             ;;
         *)
