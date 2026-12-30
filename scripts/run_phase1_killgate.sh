@@ -32,6 +32,32 @@ run_one() {
     local run_dir="${OUT_ROOT}/${shift_name}/${method_name}/seed${SEED}"
     mkdir -p "${run_dir}"
 
+    # Fast-skip runs that already completed all N_EVALS episodes on Drive (including continual sft_jepa)
+    local log_file="${run_dir}/per_iter_logs.json"
+    if [ -f "${log_file}" ]; then
+        local n_done
+        n_done=$(python3 - "${log_file}" <<'PYEOF'
+import json, sys
+by_ep = {}
+for line in open(sys.argv[1]):
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        r = json.loads(line)
+    except Exception:
+        continue
+    by_ep.setdefault(int(r["sample_idx"]), []).append(r)
+done = sum(1 for rs in by_ep.values() if any(x.get("success") for x in rs) or max(x["step"] for x in rs) >= 20)
+print(done)
+PYEOF
+)
+        if [ "${n_done}" -ge "${N_EVALS}" ]; then
+            echo "[SKIP] shift=${shift_name} | method=${method_name} | seed=${SEED} already complete (${n_done}/${N_EVALS} eps)"
+            return 0
+        fi
+    fi
+
     # Shift overrides
     local shift_args=()
     case "${shift_name}" in
