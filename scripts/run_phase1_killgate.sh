@@ -121,10 +121,12 @@ PYEOF
         ghc)
             method_args=(
                 planner.adapt.mode=ghc planner.adapt.lr=5e-4 planner.adapt.lora_rank=8
-                planner.adapt.shift_ema=0.5 planner.adapt.enable_l0=true planner.adapt.use_l0_gate=true
-                planner.adapt.use_anchor=true planner.adapt.anchor_decay=5e-3 planner.adapt.grad_clip=1.0
-                planner.adapt.persistent_optim=true planner.adapt.use_reset_gate=true
-                planner.adapt.cusum_drift=0.05 planner.adapt.cusum_threshold=0.40
+                planner.adapt.shift_ema=0.7 planner.adapt.enable_l0=true planner.adapt.use_l0_gate=true
+                planner.adapt.l0_r2_thresh=0.30 planner.adapt.l0_min_windows=3
+                planner.adapt.use_anchor=true planner.adapt.anchor_decay=1e-3 planner.adapt.grad_clip=0.0
+                planner.adapt.persistent_optim=false planner.adapt.use_reset_gate=true
+                planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.45
+                planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;
@@ -132,18 +134,20 @@ PYEOF
             method_args=(
                 planner.adapt.mode=ghc planner.adapt.lr=5e-4 planner.adapt.lora_rank=8
                 planner.adapt.shift_ema=0.7 planner.adapt.enable_l0=true planner.adapt.use_l0_gate=false
-                planner.adapt.use_anchor=true planner.adapt.anchor_decay=5e-3 planner.adapt.grad_clip=1.0
-                planner.adapt.persistent_optim=true planner.adapt.use_reset_gate=true
-                planner.adapt.cusum_drift=0.05 planner.adapt.cusum_threshold=0.40
+                planner.adapt.use_anchor=true planner.adapt.anchor_decay=1e-3 planner.adapt.grad_clip=0.0
+                planner.adapt.persistent_optim=false planner.adapt.use_reset_gate=true
+                planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.45
+                planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;
         ghc_no_reset)
             method_args=(
                 planner.adapt.mode=ghc planner.adapt.lr=5e-4 planner.adapt.lora_rank=8
-                planner.adapt.shift_ema=0.5 planner.adapt.enable_l0=true planner.adapt.use_l0_gate=true
-                planner.adapt.use_anchor=true planner.adapt.anchor_decay=5e-3 planner.adapt.grad_clip=1.0
-                planner.adapt.persistent_optim=true planner.adapt.use_reset_gate=false
+                planner.adapt.shift_ema=0.7 planner.adapt.enable_l0=true planner.adapt.use_l0_gate=true
+                planner.adapt.l0_r2_thresh=0.30 planner.adapt.l0_min_windows=3
+                planner.adapt.use_anchor=true planner.adapt.anchor_decay=1e-3 planner.adapt.grad_clip=0.0
+                planner.adapt.persistent_optim=false planner.adapt.use_reset_gate=false
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;
@@ -151,18 +155,21 @@ PYEOF
             method_args=(
                 planner.adapt.mode=ghc planner.adapt.lr=5e-4 planner.adapt.lora_rank=8
                 planner.adapt.enable_l0=false planner.adapt.use_l0_gate=false
-                planner.adapt.use_anchor=true planner.adapt.anchor_decay=5e-3 planner.adapt.grad_clip=1.0
-                planner.adapt.persistent_optim=true planner.adapt.use_reset_gate=true
-                planner.adapt.cusum_drift=0.05 planner.adapt.cusum_threshold=0.40
+                planner.adapt.use_anchor=true planner.adapt.anchor_decay=1e-3 planner.adapt.grad_clip=0.0
+                planner.adapt.persistent_optim=false planner.adapt.use_reset_gate=true
+                planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.45
+                planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;
         ghc_no_anchor)
             method_args=(
                 planner.adapt.mode=ghc planner.adapt.lr=5e-4 planner.adapt.lora_rank=8
-                planner.adapt.shift_ema=0.5 planner.adapt.enable_l0=true planner.adapt.use_l0_gate=true
+                planner.adapt.shift_ema=0.7 planner.adapt.enable_l0=true planner.adapt.use_l0_gate=true
+                planner.adapt.l0_r2_thresh=0.30 planner.adapt.l0_min_windows=3
                 planner.adapt.use_anchor=false planner.adapt.persistent_optim=false
-                planner.adapt.use_reset_gate=true planner.adapt.cusum_drift=0.05 planner.adapt.cusum_threshold=0.40
+                planner.adapt.use_reset_gate=true planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.45
+                planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;

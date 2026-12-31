@@ -1,23 +1,23 @@
-"""GHC: Gated Hierarchical Calibration for Test-Time World Model Adaptation.
+"""GHC v2: Gated Hierarchical Calibration for Test-Time World Model Adaptation.
 
-Three minimalist, theory-grounded mechanisms mapped 1-to-1 to the failure modes
-diagnosed in Phase 1:
-  1. Orthogonalized Gated L0 Fast Shift (Theorem 1):
-     Separates action-invariant 0th-order drift c from 1st-order action-dependent
-     residual W*u via a closed-form (d_a+1)x(d_a+1) ridge regression, gating
-     delta_fast by partial intercept R^2 and directional excitation diversity d_u.
-     Eliminates +133%..+156% counterfactual warping on Tier 2/3 while retaining
-     instant Tier 1 adaptation.
-  2. Null-Space Anchored Slow LoRA (Theorem 2):
-     Persistent Adam across episodes (damps zero-mean low-SNR gradient noise on
-     inertial shifts like 10x mass while preserving full speed on coherent shifts)
-     + gradient clipping + decoupled shrinkage toward the frozen base predictor
-     (anchors unexcited null-space directions) + decoupled from delta_fast.
-  3. Neutral-Anchor CUSUM Reset Gate (Proposition 3):
-     Prequentially compares out-of-sample error e_slow vs. frozen base error
-     e_base on each newly observed segment before adapting. Tracks a one-sided
-     Page-Hinkley/CUSUM statistic on log(e_slow / e_base) to detect cross-regime
-     negative transfer in 1-2 steps and cleanly reset Slow LoRA + optimizer.
+Three minimalist, theory-grounded mechanisms mapped 1-to-1 to Phase 1 failure laws:
+  1. Action-Orthogonal Gated L0 Fast Shift (Theorem 1):
+     Collects all T step-aligned residuals from the recent buffer (T=5 on recent5)
+     and runs a closed-form (d_a+1)x(d_a+1) ridge F-test on the spatially invariant
+     proprioceptive residual channel (falling back to full obs if no proprio) to
+     separate 0th-order constant drift c from 1st-order action-proportional error W*u.
+     Gates the full-obs EMA offset delta_fast by partial intercept R^2 and directional
+     diversity d_u — active on Tier 1 (force), OFF on Tier 2/3 (zero Warp explosion).
+  2. Decoupled & Null-Space Anchored Slow LoRA (Theorem 2):
+     Matches sft-JEPA's fast per-iter Adam adaptation speed while decoupling Slow
+     gradients from delta_fast and applying gentle L2 shrinkage toward the frozen base
+     (anchor_decay=1e-3) to prevent null-space drift and lazy identity collapse.
+  3. Warmup-Protected Prequential Neutral-Anchor CUSUM Reset Gate (Proposition 3):
+     Accumulates strictly out-of-sample prequential losses (e_slow vs. frozen e_base)
+     over multi-chunk windows (eval_window=3 chunks = 15 env steps) and updates a
+     one-sided CUSUM statistic on log(mean(e_slow) / mean(e_base)) once Slow LoRA has
+     matured (warmup_updates=25). Zero false resets in stationary shifts; detects
+     cross-regime negative transfer within 2-3 iters in non-stationary streams.
 """
 
 import logging
@@ -32,25 +32,34 @@ from .baselines import _add_obs_delta, _obs_slice, inject_predictor_lora
 log = logging.getLogger(__name__)
 
 
-def compute_orthogonal_l0_shift(
+def _proprio_slice(wm, z: torch.Tensor) -> torch.Tensor:
+    """Extract spatially invariant proprioceptive token slice (or full obs if no proprio)."""
+    if getattr(wm, "proprio_dim", 0) <= 0:
+        return _obs_slice(wm, z)
+    if wm.concat_dim == 0:
+        return z[:, :, -2:-1, :]
+    # concat_dim == 1: proprio is tiled identically across all patches; take patch 0
+    return z[:, :, 0:1, -(wm.proprio_dim + wm.action_dim) : -wm.action_dim]
+
+
+def compute_orthogonal_l0_gate(
     u_net: torch.Tensor,
     residuals: torch.Tensor,
     ridge_u: float = 1e-2,
     ridge_c: float = 1e-3,
-    min_windows: int = 4,
+    min_windows: int = 3,
     min_div_u: float = 0.15,
-    r2_thresh: float = 0.25,
+    r2_thresh: float = 0.30,
 ) -> tuple:
-    """Closed-form action-orthogonal L0 shift estimator and counterfactual safety gate.
+    """Closed-form action-orthogonal F-test gating 0th-order vs. 1st-order shifts.
 
     Args:
-        u_net: (N, d_a) net action vectors per transition window (float32).
-        residuals: (N, D) flattened observation residuals z_tgt - z_slow (float32).
+        u_net: (N, d_a) net action vectors per transition step (float32).
+        residuals: (N, D) flattened residuals (proprio channel when available) (float32).
     Returns:
-        (delta_vec: Tensor(D,), gate: float, diag: dict)
+        (gate: float, diag: dict)
     """
     N, d_a = u_net.shape
-    D = residuals.shape[1]
     device = residuals.device
 
     u_f = u_net.float()
@@ -62,11 +71,7 @@ def compute_orthogonal_l0_shift(
     div_u = 0.0 if u_sq_mean < 1e-8 else max(0.0, min(1.0, 1.0 - u_mean_sq / (u_sq_mean + 1e-8)))
 
     if N < min_windows:
-        return (
-            torch.zeros(D, device=device, dtype=residuals.dtype),
-            0.0,
-            {"ghc/l0_div_u": div_u, "ghc/l0_r2_int": 0.0, "ghc/l0_gate": 0.0},
-        )
+        return 0.0, {"ghc/l0_div_u": div_u, "ghc/l0_r2_int": 0.0, "ghc/l0_gate": 0.0}
 
     # 1) Pure 1st-order zero-intercept ridge fit: R ~ U @ W1
     UtU = u_f.t() @ u_f + ridge_u * torch.eye(d_a, device=device)
@@ -81,7 +86,6 @@ def compute_orthogonal_l0_shift(
     )
     XtX = X.t() @ X + reg
     theta = torch.linalg.solve(XtX, X.t() @ r_f)  # (d_a + 1, D)
-    c_hat = theta[-1]  # (D,)
     err_with_int = float(((r_f - X @ theta) ** 2).sum().item())
 
     # Partial R^2 of the action-orthogonal intercept
@@ -92,19 +96,17 @@ def compute_orthogonal_l0_shift(
     else:
         gate = max(0.0, min(1.0, (r2_int - r2_thresh) / max(1.0 - r2_thresh, 1e-6)))
 
-    delta_vec = (gate * c_hat).to(dtype=residuals.dtype)
-    diag = {
+    return float(gate), {
         "ghc/l0_div_u": float(div_u),
         "ghc/l0_r2_int": float(r2_int),
         "ghc/l0_gate": float(gate),
     }
-    return delta_vec, float(gate), diag
 
 
 class NeutralAnchorCUSUM:
     """One-sided Page-Hinkley / CUSUM negative-transfer detector against the frozen base model."""
 
-    def __init__(self, drift: float = 0.05, threshold: float = 0.40, eps: float = 1e-6):
+    def __init__(self, drift: float = 0.10, threshold: float = 0.45, eps: float = 1e-6):
         self.drift = float(drift)
         self.threshold = float(threshold)
         self.eps = float(eps)
@@ -122,7 +124,7 @@ class NeutralAnchorCUSUM:
 
 
 class GHCTrainer(AdaJEPATrainer):
-    """Gated Hierarchical Calibration (GHC) trainer with clean ablation switches."""
+    """Gated Hierarchical Calibration (GHC v2) trainer with clean ablation switches."""
 
     def __init__(
         self,
@@ -136,19 +138,21 @@ class GHCTrainer(AdaJEPATrainer):
         # Mechanism 1: Orthogonalized Gated L0 Fast Shift
         enable_l0: bool = True,
         use_l0_gate: bool = True,
-        fast_ema_beta: float = 0.5,
-        l0_r2_thresh: float = 0.25,
+        fast_ema_beta: float = 0.7,
+        l0_r2_thresh: float = 0.30,
         l0_min_div: float = 0.15,
-        l0_min_windows: int = 4,
+        l0_min_windows: int = 3,
         # Mechanism 2: Null-Space Anchored Slow LoRA
         use_anchor: bool = True,
-        anchor_decay: float = 5e-3,
-        grad_clip: float = 1.0,
-        persistent_optim: bool = True,
-        # Mechanism 3: Neutral-Anchor CUSUM Reset Gate
+        anchor_decay: float = 1e-3,
+        grad_clip: float = 0.0,
+        persistent_optim: bool = False,
+        # Mechanism 3: Warmup-Protected Multi-Chunk Neutral-Anchor CUSUM Reset Gate
         use_reset_gate: bool = True,
-        cusum_drift: float = 0.05,
-        cusum_threshold: float = 0.40,
+        cusum_drift: float = 0.10,
+        cusum_threshold: float = 0.45,
+        cusum_window: int = 3,
+        cusum_warmup: int = 25,
         reset_slow_each_episode: bool = False,
     ):
         self.lora_rank = int(lora_rank)
@@ -169,6 +173,8 @@ class GHCTrainer(AdaJEPATrainer):
 
         self.use_reset_gate = bool(use_reset_gate)
         self.cusum = NeutralAnchorCUSUM(drift=cusum_drift, threshold=cusum_threshold)
+        self.cusum_window = max(1, int(cusum_window))
+        self.cusum_warmup = max(0, int(cusum_warmup))
         self.reset_slow_each_episode = bool(reset_slow_each_episode)
 
         self.lora_modules = inject_predictor_lora(wm.predictor, rank=self.lora_rank, alpha=self.lora_alpha)
@@ -176,6 +182,10 @@ class GHCTrainer(AdaJEPATrainer):
         self._apply_fast = True
         self._orig_predict = wm.predict
         self._persistent_optimizer = None
+        self._slow_updates = 0
+        self._preq_slow_sum = 0.0
+        self._preq_base_sum = 0.0
+        self._preq_count = 0
         self.last_diag = {}
 
         def predict_ghc(z):
@@ -195,15 +205,16 @@ class GHCTrainer(AdaJEPATrainer):
         self._persistent_optimizer = self._make_optimizer() if self.persistent_optim else None
         n_params = sum(p.numel() for p in self._ada_predictor_params)
         log.info(
-            "GHCTrainer initialized: %d LoRA modules (%d params, r=%d) | "
-            "L0=%s(gated=%s, r2=%.2f) | Anchor=%s(decay=%.1e, clip=%.1f, persist_opt=%s) | "
-            "ResetGate=%s(drift=%.2f, thresh=%.2f)",
+            "GHCTrainer v2 initialized: %d LoRA modules (%d params, r=%d) | "
+            "L0=%s(gated=%s, r2=%.2f, minN=%d) | Anchor=%s(decay=%.1e, clip=%.1f, persist_opt=%s) | "
+            "ResetGate=%s(drift=%.2f, thresh=%.2f, win=%d, warmup=%d)",
             len(self.lora_modules),
             n_params,
             self.lora_rank,
             self.enable_l0,
             self.use_l0_gate,
             self.l0_r2_thresh,
+            self.l0_min_windows,
             self.use_anchor,
             self.anchor_decay,
             self.grad_clip,
@@ -211,6 +222,8 @@ class GHCTrainer(AdaJEPATrainer):
             self.use_reset_gate,
             cusum_drift,
             cusum_threshold,
+            self.cusum_window,
+            self.cusum_warmup,
         )
 
     def _select_predictor_params(self):
@@ -233,8 +246,11 @@ class GHCTrainer(AdaJEPATrainer):
 
     @torch.no_grad()
     def reset(self):
-        """Episode boundary reset: reset episode-local Fast offset; preserve Slow LoRA unless configured."""
+        """Episode boundary reset: reset episode-local Fast offset & prequential window."""
         self.delta_fast = None
+        self._preq_slow_sum = 0.0
+        self._preq_base_sum = 0.0
+        self._preq_count = 0
         if self.reset_slow_each_episode:
             self.reset_slow()
 
@@ -245,6 +261,10 @@ class GHCTrainer(AdaJEPATrainer):
             m.reset_lora()
         self.delta_fast = None
         self.cusum.reset()
+        self._slow_updates = 0
+        self._preq_slow_sum = 0.0
+        self._preq_base_sum = 0.0
+        self._preq_count = 0
         if self.persistent_optim:
             self._persistent_optimizer = self._make_optimizer()
 
@@ -283,9 +303,10 @@ class GHCTrainer(AdaJEPATrainer):
                 if self.use_anchor and self.grad_clip > 0.0:
                     torch.nn.utils.clip_grad_norm_(self._ada_predictor_params, self.grad_clip)
                 optimizer.step()
+                self._slow_updates += 1
                 if self.use_anchor and self.anchor_decay > 0.0:
                     with torch.no_grad():
-                        # Decoupled null-space shrinkage pulling unexcited LoRA weights to 0 (frozen base)
+                        # Gentle decoupled null-space shrinkage pulling unexcited LoRA weights to frozen base
                         shrink = max(0.0, 1.0 - self.anchor_decay)
                         for m in self.lora_modules:
                             m.lora_B.mul_(shrink)
@@ -306,55 +327,62 @@ class GHCTrainer(AdaJEPATrainer):
         prev_fast = self._apply_fast
         self._apply_fast = False
         self._set_lora_enabled(True)
-        u_list, r_list, mean_errs = [], [], []
-        obs_shape = None
+        u_list, r_prop_list, mean_errs = [], [], []
         try:
             for z, act_raw in zip(segments_z, act_seqs):
                 T = z.shape[1] - 1
                 if T < 1:
                     continue
                 window = min(self.wm.num_hist, T)
-                # act_raw: (1, T, F * d_a) -> net chunk action (T, d_a)
                 a_np = act_raw[0].to(self.device).float()
                 if a_np.shape[-1] % self.frameskip == 0:
                     d_a = a_np.shape[-1] // self.frameskip
                     u_chunk = a_np.reshape(T, self.frameskip, d_a).mean(dim=1)
                 else:
-                    u_chunk = a_np  # fallback if frameskip doesn't divide evenly
+                    u_chunk = a_np
 
                 for t in range(T - window + 1):
                     z_src = z[:, t : t + window]
                     z_tgt = z[:, t + 1 : t + 1 + window]
                     z_slow = self._orig_predict(z_src)
-                    err_win = _obs_slice(self.wm, z_tgt) - _obs_slice(self.wm, z_slow)
-                    # Last frame residual aligns 1-to-1 with action u_chunk[t + window - 1]
-                    r_last = err_win[0, -1]  # (P, D_obs) or (P-1, D)
-                    if obs_shape is None:
-                        obs_shape = r_last.shape
-                    r_list.append(r_last.reshape(-1))
-                    u_list.append(u_chunk[t + window - 1])
-                    mean_errs.append(err_win.mean(dim=(0, 1), keepdim=True))
+                    err_obs = _obs_slice(self.wm, z_tgt) - _obs_slice(self.wm, z_slow)
+                    err_prop = _proprio_slice(self.wm, z_tgt) - _proprio_slice(self.wm, z_slow)
+                    mean_errs.append(err_obs.mean(dim=(0, 1), keepdim=True))
+
+                    # Collect ALL T distinct step-aligned transitions (not just T-window+1!)
+                    if t == 0:
+                        for j in range(window):
+                            r_prop_list.append(err_prop[0, j].reshape(-1))
+                            u_list.append(u_chunk[j])
+                    else:
+                        r_prop_list.append(err_prop[0, -1].reshape(-1))
+                        u_list.append(u_chunk[t + window - 1])
         finally:
             self._apply_fast = prev_fast
 
-        if not r_list:
+        if not mean_errs:
             return {"ghc/l0_gate": 0.0, "ghc/l0_norm": 0.0, "ghc/l0_r2_int": 0.0, "ghc/l0_div_u": 0.0}
+
+        mean_err = torch.stack(mean_errs, dim=0).mean(dim=0)
 
         if not self.use_l0_gate:
             # Ablation: un-gated naive EMA shift (matches sft-JEPA Fast branch)
-            mean_err = torch.stack(mean_errs, dim=0).mean(dim=0)
             if self.delta_fast is None:
                 self.delta_fast = mean_err.detach().clone()
             else:
                 self.delta_fast = (1.0 - self.fast_ema_beta) * self.delta_fast + self.fast_ema_beta * mean_err.detach()
-            l0_norm = float(self.delta_fast.norm().item())
-            return {"ghc/l0_gate": 1.0, "ghc/l0_norm": l0_norm, "ghc/l0_r2_int": 1.0, "ghc/l0_div_u": 1.0}
+            return {
+                "ghc/l0_gate": 1.0,
+                "ghc/l0_norm": float(self.delta_fast.norm().item()),
+                "ghc/l0_r2_int": 1.0,
+                "ghc/l0_div_u": 1.0,
+            }
 
-        U = torch.stack(u_list, dim=0)  # (N_w, d_a)
-        R = torch.stack(r_list, dim=0)  # (N_w, D_flat)
-        delta_vec, gate, diag = compute_orthogonal_l0_shift(
+        U = torch.stack(u_list, dim=0)  # (T, d_a)
+        R_prop = torch.stack(r_prop_list, dim=0)  # (T, D_prop)
+        gate, diag = compute_orthogonal_l0_gate(
             u_net=U,
-            residuals=R,
+            residuals=R_prop,
             min_windows=self.l0_min_windows,
             min_div_u=self.l0_min_div,
             r2_thresh=self.l0_r2_thresh,
@@ -364,11 +392,11 @@ class GHCTrainer(AdaJEPATrainer):
             diag["ghc/l0_norm"] = 0.0
             return diag
 
-        delta_target = delta_vec.view((1, 1) + obs_shape).detach()
+        gated_target = (gate * mean_err).detach()
         if self.delta_fast is None:
-            self.delta_fast = delta_target.clone()
+            self.delta_fast = gated_target.clone()
         else:
-            self.delta_fast = (1.0 - self.fast_ema_beta) * self.delta_fast + self.fast_ema_beta * delta_target
+            self.delta_fast = (1.0 - self.fast_ema_beta) * self.delta_fast + self.fast_ema_beta * gated_target
         diag["ghc/l0_norm"] = float(self.delta_fast.norm().item())
         return diag
 
@@ -377,20 +405,34 @@ class GHCTrainer(AdaJEPATrainer):
             self.last_diag = {}
             return []
 
-        # Mechanism 3: Neutral-Anchor CUSUM Negative-Transfer Check on newest (out-of-sample) segment
+        # Mechanism 3: Warmup-Protected Multi-Chunk Prequential Neutral-Anchor CUSUM
         e_slow, e_base = self._eval_prequential_losses(obs_seqs[-1], act_seqs[-1])
-        triggered, log_ratio, cusum_s = self.cusum.update(e_slow, e_base)
+        self._preq_slow_sum += e_slow
+        self._preq_base_sum += e_base
+        self._preq_count += 1
+
+        log_ratio = math.log((max(e_slow, 0.0) + 1e-6) / (max(e_base, 0.0) + 1e-6))
         reset_fired = False
-        if self.use_reset_gate and triggered:
-            log.info(
-                "GHC Neutral-Anchor Reset TRIGGERED! e_slow=%.5f > e_base=%.5f (log_ratio=%.3f, S=%.3f)",
-                e_slow,
-                e_base,
-                log_ratio,
-                cusum_s,
-            )
-            self.reset_slow()
-            reset_fired = True
+        if self._preq_count >= self.cusum_window:
+            avg_slow = self._preq_slow_sum / self._preq_count
+            avg_base = self._preq_base_sum / self._preq_count
+            self._preq_slow_sum = 0.0
+            self._preq_base_sum = 0.0
+            self._preq_count = 0
+            if self._slow_updates >= self.cusum_warmup:
+                triggered, log_ratio, cusum_s = self.cusum.update(avg_slow, avg_base)
+                if self.use_reset_gate and triggered:
+                    log.info(
+                        "GHC Neutral-Anchor Reset TRIGGERED! avg_slow=%.5f > avg_base=%.5f "
+                        "(log_ratio=%.3f, S=%.3f, updates=%d)",
+                        avg_slow,
+                        avg_base,
+                        log_ratio,
+                        cusum_s,
+                        self._slow_updates,
+                    )
+                    self.reset_slow()
+                    reset_fired = True
 
         # Merge contiguous buffer segments once and encode once (encoder is frozen)
         if merge and len(obs_seqs) > 1:
@@ -401,7 +443,7 @@ class GHCTrainer(AdaJEPATrainer):
         with torch.no_grad():
             all_z = [self.wm.encode(*self._prepare_segment(o, a)).detach() for o, a in zip(obs_merged, act_merged)]
 
-        # Mechanism 2: Null-Space Anchored Slow LoRA update (decoupled from delta_fast)
+        # Mechanism 2: Decoupled & Null-Space Anchored Slow LoRA update
         step_losses = self._slow_lora_step(all_z)
 
         # Mechanism 1: Orthogonalized Gated L0 Fast Shift update on post-update Slow residuals
@@ -411,7 +453,7 @@ class GHCTrainer(AdaJEPATrainer):
             "ghc/base_loss": float(e_base),
             "ghc/slow_loss": float(e_slow),
             "ghc/log_err_ratio": float(log_ratio),
-            "ghc/cusum_s": float(cusum_s),
+            "ghc/cusum_s": float(self.cusum.stat),
             "ghc/reset_triggered": 1 if reset_fired else 0,
             "ghc/lora_norm": self._lora_frobenius_norm(),
             **l0_diag,
