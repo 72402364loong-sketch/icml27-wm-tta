@@ -104,12 +104,24 @@ def compute_orthogonal_l0_gate(
 
 
 class NeutralAnchorCUSUM:
-    """One-sided Page-Hinkley / CUSUM negative-transfer detector against the frozen base model."""
+    """Robust (Winsorized) one-sided Page-Hinkley / CUSUM negative-transfer detector.
 
-    def __init__(self, drift: float = 0.10, threshold: float = 0.45, eps: float = 1e-6):
+    Caps single-window log-error ratio at `max_step` and uses noise floor `eps` so
+    no single-window outlier (e.g., wall collision or near-zero loss) can cause a
+    false reset, while any persistent regime switch triggers within <= 2 windows.
+    """
+
+    def __init__(
+        self,
+        drift: float = 0.10,
+        threshold: float = 0.80,
+        eps: float = 0.02,
+        max_step: float = 0.60,
+    ):
         self.drift = float(drift)
         self.threshold = float(threshold)
         self.eps = float(eps)
+        self.max_step = float(max_step)
         self.stat = 0.0
 
     def reset(self):
@@ -117,10 +129,11 @@ class NeutralAnchorCUSUM:
 
     def update(self, e_slow: float, e_base: float) -> tuple:
         """Update statistic with prequential errors; returns (triggered: bool, log_ratio: float, stat: float)."""
-        log_ratio = math.log((max(e_slow, 0.0) + self.eps) / (max(e_base, 0.0) + self.eps))
-        self.stat = max(0.0, self.stat + log_ratio - self.drift)
+        raw_lr = math.log((max(e_slow, 0.0) + self.eps) / (max(e_base, 0.0) + self.eps))
+        clipped_lr = max(-1.0, min(self.max_step, raw_lr))
+        self.stat = max(0.0, self.stat + clipped_lr - self.drift)
         triggered = self.stat > self.threshold
-        return triggered, float(log_ratio), float(self.stat)
+        return triggered, float(raw_lr), float(self.stat)
 
 
 class GHCTrainer(AdaJEPATrainer):
@@ -150,7 +163,9 @@ class GHCTrainer(AdaJEPATrainer):
         # Mechanism 3: Warmup-Protected Multi-Chunk Neutral-Anchor CUSUM Reset Gate
         use_reset_gate: bool = True,
         cusum_drift: float = 0.10,
-        cusum_threshold: float = 0.45,
+        cusum_threshold: float = 0.80,
+        cusum_eps: float = 0.02,
+        cusum_max_step: float = 0.60,
         cusum_window: int = 3,
         cusum_warmup: int = 25,
         reset_slow_each_episode: bool = False,
@@ -172,7 +187,12 @@ class GHCTrainer(AdaJEPATrainer):
         self.persistent_optim = bool(persistent_optim)
 
         self.use_reset_gate = bool(use_reset_gate)
-        self.cusum = NeutralAnchorCUSUM(drift=cusum_drift, threshold=cusum_threshold)
+        self.cusum = NeutralAnchorCUSUM(
+            drift=cusum_drift,
+            threshold=cusum_threshold,
+            eps=cusum_eps,
+            max_step=cusum_max_step,
+        )
         self.cusum_window = max(1, int(cusum_window))
         self.cusum_warmup = max(0, int(cusum_warmup))
         self.reset_slow_each_episode = bool(reset_slow_each_episode)

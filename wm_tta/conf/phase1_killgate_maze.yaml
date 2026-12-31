@@ -70,7 +70,9 @@ planner:
     persistent_optim: false
     use_reset_gate: true
     cusum_drift: 0.10
-    cusum_threshold: 0.45
+    cusum_threshold: 0.80
+    cusum_eps: 0.02
+    cusum_max_step: 0.60
     cusum_window: 3
     cusum_warmup: 25
 

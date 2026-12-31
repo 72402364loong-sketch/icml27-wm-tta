@@ -125,7 +125,8 @@ PYEOF
                 planner.adapt.l0_r2_thresh=0.30 planner.adapt.l0_min_windows=3
                 planner.adapt.use_anchor=true planner.adapt.anchor_decay=1e-3 planner.adapt.grad_clip=0.0
                 planner.adapt.persistent_optim=false planner.adapt.use_reset_gate=true
-                planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.45
+                planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.80
+                planner.adapt.cusum_eps=0.02 planner.adapt.cusum_max_step=0.60
                 planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
@@ -136,7 +137,8 @@ PYEOF
                 planner.adapt.shift_ema=0.7 planner.adapt.enable_l0=true planner.adapt.use_l0_gate=false
                 planner.adapt.use_anchor=true planner.adapt.anchor_decay=1e-3 planner.adapt.grad_clip=0.0
                 planner.adapt.persistent_optim=false planner.adapt.use_reset_gate=true
-                planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.45
+                planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.80
+                planner.adapt.cusum_eps=0.02 planner.adapt.cusum_max_step=0.60
                 planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
@@ -157,7 +159,8 @@ PYEOF
                 planner.adapt.enable_l0=false planner.adapt.use_l0_gate=false
                 planner.adapt.use_anchor=true planner.adapt.anchor_decay=1e-3 planner.adapt.grad_clip=0.0
                 planner.adapt.persistent_optim=false planner.adapt.use_reset_gate=true
-                planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.45
+                planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.80
+                planner.adapt.cusum_eps=0.02 planner.adapt.cusum_max_step=0.60
                 planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
@@ -168,7 +171,8 @@ PYEOF
                 planner.adapt.shift_ema=0.7 planner.adapt.enable_l0=true planner.adapt.use_l0_gate=true
                 planner.adapt.l0_r2_thresh=0.30 planner.adapt.l0_min_windows=3
                 planner.adapt.use_anchor=false planner.adapt.persistent_optim=false
-                planner.adapt.use_reset_gate=true planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.45
+                planner.adapt.use_reset_gate=true planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.80
+                planner.adapt.cusum_eps=0.02 planner.adapt.cusum_max_step=0.60
                 planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
