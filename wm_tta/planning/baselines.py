@@ -153,6 +153,7 @@ class LoRALinear(nn.Module):
         dtype = base.weight.dtype
         self.lora_A = nn.Parameter(torch.empty(self.rank, base.in_features, device=dev, dtype=dtype))
         self.lora_B = nn.Parameter(torch.zeros(base.out_features, self.rank, device=dev, dtype=dtype))
+        self.enabled = True
         self.reset_lora()
 
     @torch.no_grad()
@@ -163,7 +164,10 @@ class LoRALinear(nn.Module):
         torch.set_rng_state(rng_state)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.base(x) + (x @ self.lora_A.t() @ self.lora_B.t()) * self.scaling
+        base_out = self.base(x)
+        if not self.enabled:
+            return base_out
+        return base_out + (x @ self.lora_A.t() @ self.lora_B.t()) * self.scaling
 
 
 def inject_predictor_lora(predictor: nn.Module, rank: int = 8, alpha: float = 16.0) -> list:

@@ -84,6 +84,7 @@ def summarize_run(recs):
     mse_in, mse_out, mse_all = [], [], []
     erank_2d, erank_net2d, erank_chunk, cos_conc = [], [], [], []
     cf_disp, lat_std = [], []
+    ghc_gates, ghc_resets = [], 0
     stuck_frac_num, stuck_frac_den = 0, 0
     fail_loss_drop, fail_total = 0, 0
     by_regime = {}
@@ -129,6 +130,10 @@ def summarize_run(recs):
                 cf_disp.append(s["cf/phys_disp_mean"])
             if "cf/true_latent_cost_std" in s:
                 lat_std.append(s["cf/true_latent_cost_std"])
+            if "ghc/l0_gate" in s:
+                ghc_gates.append(s["ghc/l0_gate"])
+            if s.get("ghc/reset_triggered", 0):
+                ghc_resets += int(s["ghc/reset_triggered"])
 
     warp_ratio = (safe_mean(mse_out) / safe_mean(mse_in)) if (mse_in and mse_out and safe_mean(mse_in) > 1e-9) else float("nan")
     return {
@@ -150,6 +155,8 @@ def summarize_run(recs):
         "stuck_pct": (100.0 * stuck_frac_num / stuck_frac_den) if stuck_frac_den else float("nan"),
         "fail_loss_drop": f"{fail_loss_drop}/{fail_total}",
         "by_regime": {k: statistics.mean(v) * 100.0 for k, v in by_regime.items()},
+        "ghc_gate": safe_mean(ghc_gates),
+        "ghc_resets": ghc_resets,
     }
 
 
@@ -163,6 +170,7 @@ def main():
         sys.exit(1)
 
     shifts = sorted([p.name for p in root.iterdir() if p.is_dir()])
+    all_shift_summaries = {}
     for shift in shifts:
         print(f"\n==================== SHIFT: {shift} ====================")
         shift_dir = root / shift
@@ -186,11 +194,12 @@ def main():
                         key_map[k] = len(key_map)
                     r["sample_idx"] = key_map[k]
                 summaries[m] = summarize_run(all_recs)
+        all_shift_summaries[shift] = summaries
 
         frozen = summaries.get("frozen")
         header = (
-            f"{'Method':<14} {'N':>4} {'SR(%)':>6} {'ΔFrozen [95% CI]':>22} "
-            f"{'ρ_lat':>6} {'ρ_phys':>6} {'cfMSE':>6} {'Warp':>6} {'eRkN':>5} {'eRkC':>5} {'Stuck%':>6} {'cfDisp':>6} {'FailDrop':>9}"
+            f"{'Method':<15} {'N':>4} {'SR(%)':>6} {'ΔFrozen [95% CI]':>22} "
+            f"{'ρ_lat':>6} {'ρ_phys':>6} {'cfMSE':>6} {'Warp':>6} {'eRkN':>5} {'Stuck%':>6} {'FailDrop':>9} {'g0':>5} {'Rst':>4}"
         )
         print(header)
         print("-" * len(header))
@@ -206,11 +215,13 @@ def main():
                         [frozen["succ_map"][k] for k in common],
                     )
                     ci_str = f"{d:+5.1f} [{lo:+5.1f},{hi:+5.1f}]"
+            g0_str = f"{st['ghc_gate']:5.2f}" if st["ghc_gate"] == st["ghc_gate"] else "    -"
+            rst_str = f"{st['ghc_resets']:4d}" if st["ghc_gate"] == st["ghc_gate"] else "   -"
             print(
-                f"{m:<14} {st['n_eps']:>4d} {st['sr']:>6.1f} {ci_str:>22} "
+                f"{m:<15} {st['n_eps']:>4d} {st['sr']:>6.1f} {ci_str:>22} "
                 f"{st['rho_lat']:>6.3f} {st['rho_phys']:>6.3f} {st['mse_all']:>6.3f} "
-                f"{st['warp_ratio']:>6.2f} {st['erank_net2d']:>5.2f} {st['erank_chunk']:>5.2f} "
-                f"{st['stuck_pct']:>6.1f} {st['cf_disp']:>6.3f} {st['fail_loss_drop']:>9}"
+                f"{st['warp_ratio']:>6.2f} {st['erank_net2d']:>5.2f} "
+                f"{st['stuck_pct']:>6.1f} {st['fail_loss_drop']:>9} {g0_str} {rst_str}"
             )
         # Optional per-regime breakdown (for tier3_stream)
         regimes = sorted({reg for st in summaries.values() if st for reg in st["by_regime"]})
@@ -219,7 +230,24 @@ def main():
             for m, st in summaries.items():
                 if st and st["by_regime"]:
                     vals = " | ".join(f"{st['by_regime'].get(r, float('nan')):5.1f}" for r in regimes)
-                    print(f"    {m:<14}: {vals}")
+                    print(f"    {m:<15}: {vals}")
+
+    # Cross-shift aggregate summary across all shifts with data
+    all_methods = sorted({m for sm in all_shift_summaries.values() for m in sm})
+    if len(shifts) >= 2 and all_methods:
+        print(f"\n==================== AGGREGATE ACROSS {len(shifts)} SHIFTS ====================")
+        agg_hdr = f"{'Method':<15} {'Shifts':>6} {'MeanSR':>7} {'Mean_ρL':>8} {'MeanMSE':>8} {'MeanWarp':>9}"
+        print(agg_hdr)
+        print("-" * len(agg_hdr))
+        for m in all_methods:
+            sts = [all_shift_summaries[s][m] for s in shifts if m in all_shift_summaries[s] and all_shift_summaries[s][m]]
+            if not sts:
+                continue
+            mean_sr = safe_mean([x["sr"] for x in sts])
+            mean_rl = safe_mean([x["rho_lat"] for x in sts if x["rho_lat"] == x["rho_lat"]])
+            mean_mse = safe_mean([x["mse_all"] for x in sts if x["mse_all"] == x["mse_all"]])
+            mean_warp = safe_mean([x["warp_ratio"] for x in sts if x["warp_ratio"] == x["warp_ratio"]])
+            print(f"{m:<15} {len(sts):>6d} {mean_sr:>7.1f} {mean_rl:>8.3f} {mean_mse:>8.3f} {mean_warp:>9.2f}")
 
 
 if __name__ == "__main__":

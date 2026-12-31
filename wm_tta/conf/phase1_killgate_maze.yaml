@@ -55,9 +55,22 @@ planner:
     predictor_block: last          # last | first
     encoder_last_layer_only: true
     shift_ema: 0.7                 # used by shift_online & sft_jepa fast learner
-    lora_rank: 8                   # used by sft_jepa slow learner
+    lora_rank: 8                   # used by sft_jepa & ghc slow learner
     lora_alpha: 16.0
     reset_slow_each_episode: false
+    # GHC (Gated Hierarchical Calibration) parameters
+    enable_l0: true
+    use_l0_gate: true
+    l0_r2_thresh: 0.25
+    l0_min_div: 0.15
+    l0_min_windows: 4
+    use_anchor: true
+    anchor_decay: 5e-3
+    grad_clip: 1.0
+    persistent_optim: true
+    use_reset_gate: true
+    cusum_drift: 0.05
+    cusum_threshold: 0.40
 
   probe:
     enabled: true

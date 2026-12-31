@@ -15,6 +15,7 @@ from einops import rearrange
 
 from .adajepa import AdaJEPATrainer
 from .baselines import SftJEPATrainer, ShiftOnlineTrainer
+from .ghc import GHCTrainer
 from .mpc import MPCPlanner, _cuda_sync
 from .probes import CounterfactualDiagnosticProbe, compute_excitation_metrics
 from .residual_adapt import ResidualTrainer
@@ -83,9 +84,35 @@ class AdaJEPAMPCPlanner(MPCPlanner):
                 reset_slow_each_episode=reset_slow,
             )
             self._is_continual = not reset_slow
+        elif self.adapt_mode == "ghc":
+            reset_slow = bool(adapt.get("reset_slow_each_episode", False))
+            self.adajepa_trainer = GHCTrainer(
+                wm=self.wm,
+                lr=adapt.get("lr", 5e-4),
+                steps=adapt.get("steps", 1),
+                optimizer_name=adapt.get("optimizer", "adam"),
+                lora_rank=adapt.get("lora_rank", 8),
+                lora_alpha=adapt.get("lora_alpha", 16.0),
+                frameskip=self.evaluator.frameskip,
+                enable_l0=bool(adapt.get("enable_l0", True)),
+                use_l0_gate=bool(adapt.get("use_l0_gate", True)),
+                fast_ema_beta=float(adapt.get("shift_ema", 0.5)),
+                l0_r2_thresh=float(adapt.get("l0_r2_thresh", 0.25)),
+                l0_min_div=float(adapt.get("l0_min_div", 0.15)),
+                l0_min_windows=int(adapt.get("l0_min_windows", 4)),
+                use_anchor=bool(adapt.get("use_anchor", True)),
+                anchor_decay=float(adapt.get("anchor_decay", 5e-3)),
+                grad_clip=float(adapt.get("grad_clip", 1.0)),
+                persistent_optim=bool(adapt.get("persistent_optim", True)),
+                use_reset_gate=bool(adapt.get("use_reset_gate", True)),
+                cusum_drift=float(adapt.get("cusum_drift", 0.05)),
+                cusum_threshold=float(adapt.get("cusum_threshold", 0.40)),
+                reset_slow_each_episode=reset_slow,
+            )
+            self._is_continual = not reset_slow
         else:
             raise ValueError(
-                f"Invalid adapt.mode: {self.adapt_mode!r}; expected 'layer', 'residual', 'shift_online', or 'sft_jepa'"
+                f"Invalid adapt.mode: {self.adapt_mode!r}; expected 'layer', 'residual', 'shift_online', 'sft_jepa', or 'ghc'"
             )
 
         self.probe_enabled = bool(probe.get("enabled", False))
@@ -323,6 +350,10 @@ class AdaJEPAMPCPlanner(MPCPlanner):
             rec["adajepa/pred_loss"] = float(pred_loss)
             self._record_adajepa_losses(self._sample_idx, self.iter + 1, step_losses)
             extra_logs["adajepa/pred_loss"] = float(pred_loss)
+            trainer_diag = getattr(self.adajepa_trainer, "last_diag", None)
+            if trainer_diag:
+                rec.update(trainer_diag)
+                extra_logs.update(trainer_diag)
 
         # Excitation rank & Counterfactual Action-Fan diagnostic probe (post-adaptation!)
         if self.probe_enabled and ((self.iter + 1) % self.probe_every == 0):
