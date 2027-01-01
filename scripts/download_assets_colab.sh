@@ -14,28 +14,32 @@ mkdir -p "${LOCAL_ASSETS}/checkpoints" "${LOCAL_ASSETS}/data"
 CKPT_FOLDER_URL="https://drive.google.com/drive/folders/11IVDIrVDU6W47txR_ku1RkhRUj9F4ybs?usp=sharing"
 MAZE_DATA_URL="https://drive.google.com/drive/folders/1qbPO9MK7LwX2GBQq-fP_xXoy82wYlkde?usp=sharing"
 
-if [ ! -f "${DRIVE_ASSETS}/checkpoints/checkpoints/mediummaze_dynamics_shift.zip" ]; then
+CKPT_ZIP=$(find "${DRIVE_ASSETS}/checkpoints" -name "mediummaze_dynamics_shift.zip" 2>/dev/null | head -n 1 || true)
+if [ -z "${CKPT_ZIP}" ]; then
     echo "=== Downloading AdaJEPA/ALRA checkpoints zip folder to Drive ==="
-    gdown --folder "${CKPT_FOLDER_URL}" -O "${DRIVE_ASSETS}/checkpoints" --remaining-ok
+    gdown --folder "${CKPT_FOLDER_URL}" -O "${DRIVE_ASSETS}/checkpoints"
+    CKPT_ZIP=$(find "${DRIVE_ASSETS}/checkpoints" -name "mediummaze_dynamics_shift.zip" 2>/dev/null | head -n 1 || true)
 else
-    echo "Found cached Drive checkpoint zips."
+    echo "Found cached Drive checkpoint zip: ${CKPT_ZIP}"
 fi
 
-if [ ! -f "${DRIVE_ASSETS}/data/data/point_maze_medium_states.zip" ]; then
+DATA_ZIP=$(find "${DRIVE_ASSETS}/data" -name "point_maze_medium_states.zip" 2>/dev/null | head -n 1 || true)
+if [ -z "${DATA_ZIP}" ]; then
     echo "=== Downloading PointMaze-Medium data zip folder to Drive ==="
-    gdown --folder "${MAZE_DATA_URL}" -O "${DRIVE_ASSETS}/data" --remaining-ok
+    gdown --folder "${MAZE_DATA_URL}" -O "${DRIVE_ASSETS}/data"
+    DATA_ZIP=$(find "${DRIVE_ASSETS}/data" -name "point_maze_medium_states.zip" 2>/dev/null | head -n 1 || true)
 else
-    echo "Found cached Drive data zips."
+    echo "Found cached Drive data zip: ${DATA_ZIP}"
 fi
 
 echo "=== Unzipping PointMaze checkpoint & eval data to fast local SSD (${LOCAL_ASSETS}) ==="
 if [ ! -f "${LOCAL_ASSETS}/checkpoints/mediummaze_dynamics_shift/hydra.yaml" ]; then
-    unzip -qo "${DRIVE_ASSETS}/checkpoints/checkpoints/mediummaze_dynamics_shift.zip" -d "${LOCAL_ASSETS}/checkpoints"
+    unzip -qo "${CKPT_ZIP}" -d "${LOCAL_ASSETS}/checkpoints"
 fi
 
 if [ ! -d "${LOCAL_ASSETS}/data/point_maze_medium" ]; then
     mkdir -p "${LOCAL_ASSETS}/data/_tmp_pm"
-    unzip -qo "${DRIVE_ASSETS}/data/data/point_maze_medium_states.zip" -d "${LOCAL_ASSETS}/data/_tmp_pm"
+    unzip -qo "${DATA_ZIP}" -d "${LOCAL_ASSETS}/data/_tmp_pm"
     # Handle whether the zip contains a top-level folder or direct files (states.pth, val/, etc.)
     if [ -d "${LOCAL_ASSETS}/data/_tmp_pm/point_maze_medium" ]; then
         mv "${LOCAL_ASSETS}/data/_tmp_pm/point_maze_medium" "${LOCAL_ASSETS}/data/point_maze_medium"
