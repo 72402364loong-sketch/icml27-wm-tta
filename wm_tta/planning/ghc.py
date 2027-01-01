@@ -186,7 +186,7 @@ class GHCTrainer(AdaJEPATrainer):
         cusum_max_step: float = 0.60,
         cusum_window: int = 3,
         cusum_warmup: int = 25,
-        use_sens_gate: bool = True,
+        use_sens_gate: bool = False,
         sens_collapse_thresh: float = 0.55,
         sens_ema_beta: float = 0.10,
         reset_slow_each_episode: bool = False,
@@ -493,16 +493,17 @@ class GHCTrainer(AdaJEPATrainer):
             for o, a in zip(obs_merged, act_merged):
                 obs_d, act_d = self._prepare_segment(o, a)
                 z = self.wm.encode(obs_d, act_d).detach()
-                # Interventional counterfactual: negate ONLY the final step's action (do(a_{T-1} = -a_{T-1}))
-                T_seg = z.shape[1] - 1
-                if T_seg >= 1:
-                    act_cf = act_d.clone()
-                    act_cf[:, T_seg - 1 : T_seg] = -act_d[:, T_seg - 1 : T_seg]
-                    z_cf = _replace_action_emb(self.wm, z, act_cf).detach()
-                else:
-                    z_cf = z
                 all_z.append(z)
-                all_z_cf.append(z_cf)
+                if self.use_sens_gate:
+                    # Interventional counterfactual: negate ONLY the final step's action (do(a_{T-1} = -a_{T-1}))
+                    T_seg = z.shape[1] - 1
+                    if T_seg >= 1:
+                        act_cf = act_d.clone()
+                        act_cf[:, T_seg - 1 : T_seg] = -act_d[:, T_seg - 1 : T_seg]
+                        z_cf = _replace_action_emb(self.wm, z, act_cf).detach()
+                    else:
+                        z_cf = z
+                    all_z_cf.append(z_cf)
 
         # Mechanism 3a: Warmup-Protected Multi-Chunk Prequential Neutral-Anchor CUSUM
         e_slow, e_base = self._eval_prequential_losses(obs_seqs[-1], act_seqs[-1])
@@ -510,9 +511,11 @@ class GHCTrainer(AdaJEPATrainer):
         self._preq_base_sum += e_base
         self._preq_count += 1
 
-        # Mechanism 3b: Zero-Env-Cost Interventional Action-Sensitivity Monitor (catches Lazy Identity Collapse)
-        sens_ratio = self._eval_action_sensitivity(all_z[-1], all_z_cf[-1])
-        self._sens_ema = (1.0 - self.sens_ema_beta) * self._sens_ema + self.sens_ema_beta * min(sens_ratio, 1.5)
+        # Mechanism 3b (optional diagnostic): Interventional Action-Sensitivity Monitor
+        sens_ratio = 1.0
+        if self.use_sens_gate and all_z_cf:
+            sens_ratio = self._eval_action_sensitivity(all_z[-1], all_z_cf[-1])
+            self._sens_ema = (1.0 - self.sens_ema_beta) * self._sens_ema + self.sens_ema_beta * min(sens_ratio, 1.5)
 
         log_ratio = math.log((max(e_slow, 0.0) + 1e-6) / (max(e_base, 0.0) + 1e-6))
         reset_fired = False

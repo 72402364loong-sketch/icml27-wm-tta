@@ -128,11 +128,11 @@ PYEOF
                 planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.80
                 planner.adapt.cusum_eps=0.02 planner.adapt.cusum_max_step=0.60
                 planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
-                planner.adapt.use_sens_gate=true planner.adapt.sens_collapse_thresh=0.55 planner.adapt.sens_ema_beta=0.10
+                planner.adapt.use_sens_gate=false
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;
-        ghc_no_sens)
+        ghc_sens_gate)
             method_args=(
                 planner.adapt.mode=ghc planner.adapt.lr=5e-4 planner.adapt.lora_rank=8
                 planner.adapt.shift_ema=0.7 planner.adapt.enable_l0=true planner.adapt.use_l0_gate=true
@@ -142,7 +142,7 @@ PYEOF
                 planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.80
                 planner.adapt.cusum_eps=0.02 planner.adapt.cusum_max_step=0.60
                 planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
-                planner.adapt.use_sens_gate=false
+                planner.adapt.use_sens_gate=true planner.adapt.sens_collapse_thresh=0.55 planner.adapt.sens_ema_beta=0.10
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;
@@ -155,7 +155,7 @@ PYEOF
                 planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.80
                 planner.adapt.cusum_eps=0.02 planner.adapt.cusum_max_step=0.60
                 planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
-                planner.adapt.use_sens_gate=true planner.adapt.sens_collapse_thresh=0.55 planner.adapt.sens_ema_beta=0.10
+                planner.adapt.use_sens_gate=false
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;
@@ -179,7 +179,7 @@ PYEOF
                 planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.80
                 planner.adapt.cusum_eps=0.02 planner.adapt.cusum_max_step=0.60
                 planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
-                planner.adapt.use_sens_gate=true planner.adapt.sens_collapse_thresh=0.55 planner.adapt.sens_ema_beta=0.10
+                planner.adapt.use_sens_gate=false
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;
@@ -192,7 +192,7 @@ PYEOF
                 planner.adapt.use_reset_gate=true planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.80
                 planner.adapt.cusum_eps=0.02 planner.adapt.cusum_max_step=0.60
                 planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
-                planner.adapt.use_sens_gate=true planner.adapt.sens_collapse_thresh=0.55 planner.adapt.sens_ema_beta=0.10
+                planner.adapt.use_sens_gate=false
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;

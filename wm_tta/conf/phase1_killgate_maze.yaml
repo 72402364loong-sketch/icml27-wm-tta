@@ -75,7 +75,7 @@ planner:
     cusum_max_step: 0.60
     cusum_window: 3
     cusum_warmup: 25
-    use_sens_gate: true
+    use_sens_gate: false
     sens_collapse_thresh: 0.55
     sens_ema_beta: 0.10
 
