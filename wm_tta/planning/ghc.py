@@ -187,8 +187,8 @@ class GHCTrainer(AdaJEPATrainer):
         cusum_window: int = 3,
         cusum_warmup: int = 25,
         use_sens_gate: bool = True,
-        sens_collapse_thresh: float = 0.55,
-        sens_ema_beta: float = 0.10,
+        sens_collapse_thresh: float = 0.45,
+        sens_ema_beta: float = 0.08,
         reset_slow_each_episode: bool = False,
     ):
         self.lora_rank = int(lora_rank)

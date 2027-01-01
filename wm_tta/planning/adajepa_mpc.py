@@ -112,8 +112,8 @@ class AdaJEPAMPCPlanner(MPCPlanner):
                 cusum_window=int(adapt.get("cusum_window", 3)),
                 cusum_warmup=int(adapt.get("cusum_warmup", 25)),
                 use_sens_gate=bool(adapt.get("use_sens_gate", True)),
-                sens_collapse_thresh=float(adapt.get("sens_collapse_thresh", 0.55)),
-                sens_ema_beta=float(adapt.get("sens_ema_beta", 0.10)),
+                sens_collapse_thresh=float(adapt.get("sens_collapse_thresh", 0.45)),
+                sens_ema_beta=float(adapt.get("sens_ema_beta", 0.08)),
                 reset_slow_each_episode=reset_slow,
             )
             self._is_continual = not reset_slow
