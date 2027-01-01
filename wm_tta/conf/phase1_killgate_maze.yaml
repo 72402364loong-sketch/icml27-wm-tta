@@ -68,9 +68,6 @@ planner:
     anchor_decay: 1e-3
     grad_clip: 0.0
     persistent_optim: false
-    use_sens_hinge: true
-    sens_tau: 0.70
-    sens_lambda: 2.0
     use_reset_gate: true
     cusum_drift: 0.10
     cusum_threshold: 0.80
@@ -78,6 +75,9 @@ planner:
     cusum_max_step: 0.60
     cusum_window: 3
     cusum_warmup: 25
+    use_sens_gate: true
+    sens_collapse_thresh: 0.55
+    sens_ema_beta: 0.10
 
   probe:
     enabled: true

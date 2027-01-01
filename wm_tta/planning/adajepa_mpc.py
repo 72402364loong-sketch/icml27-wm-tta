@@ -104,9 +104,6 @@ class AdaJEPAMPCPlanner(MPCPlanner):
                 anchor_decay=float(adapt.get("anchor_decay", 1e-3)),
                 grad_clip=float(adapt.get("grad_clip", 0.0)),
                 persistent_optim=bool(adapt.get("persistent_optim", False)),
-                use_sens_hinge=bool(adapt.get("use_sens_hinge", True)),
-                sens_tau=float(adapt.get("sens_tau", 0.70)),
-                sens_lambda=float(adapt.get("sens_lambda", 2.0)),
                 use_reset_gate=bool(adapt.get("use_reset_gate", True)),
                 cusum_drift=float(adapt.get("cusum_drift", 0.10)),
                 cusum_threshold=float(adapt.get("cusum_threshold", 0.80)),
@@ -114,6 +111,9 @@ class AdaJEPAMPCPlanner(MPCPlanner):
                 cusum_max_step=float(adapt.get("cusum_max_step", 0.60)),
                 cusum_window=int(adapt.get("cusum_window", 3)),
                 cusum_warmup=int(adapt.get("cusum_warmup", 25)),
+                use_sens_gate=bool(adapt.get("use_sens_gate", True)),
+                sens_collapse_thresh=float(adapt.get("sens_collapse_thresh", 0.55)),
+                sens_ema_beta=float(adapt.get("sens_ema_beta", 0.10)),
                 reset_slow_each_episode=reset_slow,
             )
             self._is_continual = not reset_slow

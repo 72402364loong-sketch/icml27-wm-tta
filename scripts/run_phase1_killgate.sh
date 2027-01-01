@@ -124,12 +124,11 @@ PYEOF
                 planner.adapt.shift_ema=0.7 planner.adapt.enable_l0=true planner.adapt.use_l0_gate=true
                 planner.adapt.l0_r2_thresh=0.30 planner.adapt.l0_min_windows=3
                 planner.adapt.use_anchor=true planner.adapt.anchor_decay=1e-3 planner.adapt.grad_clip=0.0
-                planner.adapt.persistent_optim=false
-                planner.adapt.use_sens_hinge=true planner.adapt.sens_tau=0.70 planner.adapt.sens_lambda=2.0
-                planner.adapt.use_reset_gate=true
+                planner.adapt.persistent_optim=false planner.adapt.use_reset_gate=true
                 planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.80
                 planner.adapt.cusum_eps=0.02 planner.adapt.cusum_max_step=0.60
                 planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
+                planner.adapt.use_sens_gate=true planner.adapt.sens_collapse_thresh=0.55 planner.adapt.sens_ema_beta=0.10
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;
@@ -139,11 +138,11 @@ PYEOF
                 planner.adapt.shift_ema=0.7 planner.adapt.enable_l0=true planner.adapt.use_l0_gate=true
                 planner.adapt.l0_r2_thresh=0.30 planner.adapt.l0_min_windows=3
                 planner.adapt.use_anchor=true planner.adapt.anchor_decay=1e-3 planner.adapt.grad_clip=0.0
-                planner.adapt.persistent_optim=false planner.adapt.use_sens_hinge=false
-                planner.adapt.use_reset_gate=true
+                planner.adapt.persistent_optim=false planner.adapt.use_reset_gate=true
                 planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.80
                 planner.adapt.cusum_eps=0.02 planner.adapt.cusum_max_step=0.60
                 planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
+                planner.adapt.use_sens_gate=false
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;
@@ -152,12 +151,11 @@ PYEOF
                 planner.adapt.mode=ghc planner.adapt.lr=5e-4 planner.adapt.lora_rank=8
                 planner.adapt.shift_ema=0.7 planner.adapt.enable_l0=true planner.adapt.use_l0_gate=false
                 planner.adapt.use_anchor=true planner.adapt.anchor_decay=1e-3 planner.adapt.grad_clip=0.0
-                planner.adapt.persistent_optim=false
-                planner.adapt.use_sens_hinge=true planner.adapt.sens_tau=0.70 planner.adapt.sens_lambda=2.0
-                planner.adapt.use_reset_gate=true
+                planner.adapt.persistent_optim=false planner.adapt.use_reset_gate=true
                 planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.80
                 planner.adapt.cusum_eps=0.02 planner.adapt.cusum_max_step=0.60
                 planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
+                planner.adapt.use_sens_gate=true planner.adapt.sens_collapse_thresh=0.55 planner.adapt.sens_ema_beta=0.10
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;
@@ -167,9 +165,8 @@ PYEOF
                 planner.adapt.shift_ema=0.7 planner.adapt.enable_l0=true planner.adapt.use_l0_gate=true
                 planner.adapt.l0_r2_thresh=0.30 planner.adapt.l0_min_windows=3
                 planner.adapt.use_anchor=true planner.adapt.anchor_decay=1e-3 planner.adapt.grad_clip=0.0
-                planner.adapt.persistent_optim=false
-                planner.adapt.use_sens_hinge=true planner.adapt.sens_tau=0.70 planner.adapt.sens_lambda=2.0
-                planner.adapt.use_reset_gate=false
+                planner.adapt.persistent_optim=false planner.adapt.use_reset_gate=false
+                planner.adapt.use_sens_gate=false
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;
@@ -178,12 +175,11 @@ PYEOF
                 planner.adapt.mode=ghc planner.adapt.lr=5e-4 planner.adapt.lora_rank=8
                 planner.adapt.enable_l0=false planner.adapt.use_l0_gate=false
                 planner.adapt.use_anchor=true planner.adapt.anchor_decay=1e-3 planner.adapt.grad_clip=0.0
-                planner.adapt.persistent_optim=false
-                planner.adapt.use_sens_hinge=true planner.adapt.sens_tau=0.70 planner.adapt.sens_lambda=2.0
-                planner.adapt.use_reset_gate=true
+                planner.adapt.persistent_optim=false planner.adapt.use_reset_gate=true
                 planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.80
                 planner.adapt.cusum_eps=0.02 planner.adapt.cusum_max_step=0.60
                 planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
+                planner.adapt.use_sens_gate=true planner.adapt.sens_collapse_thresh=0.55 planner.adapt.sens_ema_beta=0.10
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;
@@ -193,11 +189,10 @@ PYEOF
                 planner.adapt.shift_ema=0.7 planner.adapt.enable_l0=true planner.adapt.use_l0_gate=true
                 planner.adapt.l0_r2_thresh=0.30 planner.adapt.l0_min_windows=3
                 planner.adapt.use_anchor=false planner.adapt.persistent_optim=false
-                planner.adapt.use_sens_hinge=true planner.adapt.sens_tau=0.70 planner.adapt.sens_lambda=2.0
-                planner.adapt.use_reset_gate=true
-                planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.80
+                planner.adapt.use_reset_gate=true planner.adapt.cusum_drift=0.10 planner.adapt.cusum_threshold=0.80
                 planner.adapt.cusum_eps=0.02 planner.adapt.cusum_max_step=0.60
                 planner.adapt.cusum_window=3 planner.adapt.cusum_warmup=25
+                planner.adapt.use_sens_gate=true planner.adapt.sens_collapse_thresh=0.55 planner.adapt.sens_ema_beta=0.10
                 planner.adapt.reset_slow_each_episode=false planner.adapt.steps=1
             )
             ;;

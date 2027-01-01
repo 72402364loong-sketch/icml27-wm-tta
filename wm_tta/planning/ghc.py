@@ -1,4 +1,4 @@
-"""GHC v2: Gated Hierarchical Calibration for Test-Time World Model Adaptation.
+"""GHC: Gated Hierarchical Calibration for Test-Time World Model Adaptation.
 
 Three minimalist, theory-grounded mechanisms mapped 1-to-1 to Phase 1 failure laws:
   1. Action-Orthogonal Gated L0 Fast Shift (Theorem 1):
@@ -7,17 +7,21 @@ Three minimalist, theory-grounded mechanisms mapped 1-to-1 to Phase 1 failure la
      proprioceptive residual channel (falling back to full obs if no proprio) to
      separate 0th-order constant drift c from 1st-order action-proportional error W*u.
      Gates the full-obs EMA offset delta_fast by partial intercept R^2 and directional
-     diversity d_u — active on Tier 1 (force), OFF on Tier 2/3 (zero Warp explosion).
-  2. Decoupled & Null-Space Anchored Slow LoRA (Theorem 2):
+     diversity d_u — active on Tier 1 (force), attenuated on Tier 2/3 (zero Warp explosion).
+  2. Decoupled & Null-Space Anchored Slow LoRA (Theorem 2a):
      Matches sft-JEPA's fast per-iter Adam adaptation speed while decoupling Slow
      gradients from delta_fast and applying gentle L2 shrinkage toward the frozen base
-     (anchor_decay=1e-3) to prevent null-space drift and lazy identity collapse.
-  3. Warmup-Protected Prequential Neutral-Anchor CUSUM Reset Gate (Proposition 3):
-     Accumulates strictly out-of-sample prequential losses (e_slow vs. frozen e_base)
-     over multi-chunk windows (eval_window=3 chunks = 15 env steps) and updates a
-     one-sided CUSUM statistic on log(mean(e_slow) / mean(e_base)) once Slow LoRA has
-     matured (warmup_updates=25). Zero false resets in stationary shifts; detects
-     cross-regime negative transfer within 2-3 iters in non-stationary streams.
+     (anchor_decay=1e-3) to prevent unexcited null-space drift.
+  3. Dual-Condition Neutral-Anchor Reset Gate (Theorem 2b + Proposition 3):
+     Zero-extra-memory, zero-extra-env-call safety gate that resets Slow LoRA to the
+     frozen base (after warmup_updates=25) under EITHER failure mode:
+       (a) Negative Transfer (Winsorized Prequential CUSUM): multi-chunk out-of-sample
+           log(avg(e_slow) / avg(e_base)) exceeds threshold (catches regime switches
+           with zero false triggers in stationary shifts);
+       (b) Lazy Identity Collapse (Interventional Action-Sensitivity Floor): EMA of
+           1-step interventional ratio ||f_theta(h, do(a)) - f_theta(h, do(-a))|| /
+           ||f_0(h, do(a)) - f_0(h, do(-a))|| drops below sens_collapse_thresh (catches
+           action-Jacobian erasure under high inertia where e_slow < e_base hides collapse).
 """
 
 import logging
@@ -169,15 +173,12 @@ class GHCTrainer(AdaJEPATrainer):
         l0_r2_thresh: float = 0.30,
         l0_min_div: float = 0.15,
         l0_min_windows: int = 3,
-        # Mechanism 2: Null-Space Anchored + Action-Sensitivity Preserved Slow LoRA
+        # Mechanism 2: Null-Space Anchored Slow LoRA
         use_anchor: bool = True,
         anchor_decay: float = 1e-3,
         grad_clip: float = 0.0,
         persistent_optim: bool = False,
-        use_sens_hinge: bool = True,
-        sens_tau: float = 0.70,
-        sens_lambda: float = 2.0,
-        # Mechanism 3: Warmup-Protected Multi-Chunk Neutral-Anchor CUSUM Reset Gate
+        # Mechanism 3: Dual-Condition Neutral-Anchor Reset Gate (CUSUM + Action-Sensitivity Collapse)
         use_reset_gate: bool = True,
         cusum_drift: float = 0.10,
         cusum_threshold: float = 0.80,
@@ -185,6 +186,9 @@ class GHCTrainer(AdaJEPATrainer):
         cusum_max_step: float = 0.60,
         cusum_window: int = 3,
         cusum_warmup: int = 25,
+        use_sens_gate: bool = True,
+        sens_collapse_thresh: float = 0.55,
+        sens_ema_beta: float = 0.10,
         reset_slow_each_episode: bool = False,
     ):
         self.lora_rank = int(lora_rank)
@@ -202,9 +206,6 @@ class GHCTrainer(AdaJEPATrainer):
         self.anchor_decay = float(anchor_decay)
         self.grad_clip = float(grad_clip)
         self.persistent_optim = bool(persistent_optim)
-        self.use_sens_hinge = bool(use_sens_hinge)
-        self.sens_tau = float(sens_tau)
-        self.sens_lambda = float(sens_lambda)
 
         self.use_reset_gate = bool(use_reset_gate)
         self.cusum = NeutralAnchorCUSUM(
@@ -215,6 +216,9 @@ class GHCTrainer(AdaJEPATrainer):
         )
         self.cusum_window = max(1, int(cusum_window))
         self.cusum_warmup = max(0, int(cusum_warmup))
+        self.use_sens_gate = bool(use_sens_gate)
+        self.sens_collapse_thresh = float(sens_collapse_thresh)
+        self.sens_ema_beta = float(sens_ema_beta)
         self.reset_slow_each_episode = bool(reset_slow_each_episode)
 
         self.lora_modules = inject_predictor_lora(wm.predictor, rank=self.lora_rank, alpha=self.lora_alpha)
@@ -226,6 +230,7 @@ class GHCTrainer(AdaJEPATrainer):
         self._preq_slow_sum = 0.0
         self._preq_base_sum = 0.0
         self._preq_count = 0
+        self._sens_ema = 1.0
         self.last_diag = {}
 
         def predict_ghc(z):
@@ -245,9 +250,10 @@ class GHCTrainer(AdaJEPATrainer):
         self._persistent_optimizer = self._make_optimizer() if self.persistent_optim else None
         n_params = sum(p.numel() for p in self._ada_predictor_params)
         log.info(
-            "GHCTrainer v3 initialized: %d LoRA modules (%d params, r=%d) | "
+            "GHCTrainer initialized: %d LoRA modules (%d params, r=%d) | "
             "L0=%s(gated=%s, r2=%.2f, minN=%d) | Anchor=%s(decay=%.1e, clip=%.1f, persist_opt=%s) | "
-            "SensHinge=%s(tau=%.2f, lam=%.2f) | ResetGate=%s(drift=%.2f, thresh=%.2f, win=%d, warmup=%d)",
+            "ResetGate=%s(drift=%.2f, thresh=%.2f, win=%d, warmup=%d) | "
+            "SensGate=%s(thresh=%.2f, ema=%.2f)",
             len(self.lora_modules),
             n_params,
             self.lora_rank,
@@ -259,14 +265,14 @@ class GHCTrainer(AdaJEPATrainer):
             self.anchor_decay,
             self.grad_clip,
             self.persistent_optim,
-            self.use_sens_hinge,
-            self.sens_tau,
-            self.sens_lambda,
             self.use_reset_gate,
             cusum_drift,
             cusum_threshold,
             self.cusum_window,
             self.cusum_warmup,
+            self.use_sens_gate,
+            self.sens_collapse_thresh,
+            self.sens_ema_beta,
         )
 
     def _select_predictor_params(self):
@@ -299,7 +305,7 @@ class GHCTrainer(AdaJEPATrainer):
 
     @torch.no_grad()
     def reset_slow(self):
-        """Cleanly reset Slow LoRA weights, persistent optimizer, CUSUM state, and Fast offset."""
+        """Cleanly reset Slow LoRA weights, persistent optimizer, CUSUM, sensitivity EMA, and Fast offset."""
         for m in self.lora_modules:
             m.reset_lora()
         self.delta_fast = None
@@ -308,8 +314,36 @@ class GHCTrainer(AdaJEPATrainer):
         self._preq_slow_sum = 0.0
         self._preq_base_sum = 0.0
         self._preq_count = 0
+        self._sens_ema = 1.0
         if self.persistent_optim:
             self._persistent_optimizer = self._make_optimizer()
+
+    @torch.no_grad()
+    def _eval_action_sensitivity(self, z: torch.Tensor, z_cf: torch.Tensor) -> float:
+        """Compute 1-step interventional action sensitivity ratio ||Delta_theta|| / ||Delta_0||."""
+        T_last = z.shape[1] - 1
+        if T_last < 1:
+            return 1.0
+        w = min(self.wm.num_hist, T_last)
+        z_src = z[:, T_last - w : T_last]
+        z_src_cf = z_cf[:, T_last - w : T_last]
+        prev_fast = self._apply_fast
+        self._apply_fast = False
+        try:
+            self._set_lora_enabled(False)
+            p0_pos = _obs_slice(self.wm, self._orig_predict(z_src))[:, -1]
+            p0_neg = _obs_slice(self.wm, self._orig_predict(z_src_cf))[:, -1]
+            delta_0 = float((p0_pos - p0_neg).pow(2).mean().sqrt().item())
+            if delta_0 <= 1e-3:
+                return 1.0
+            self._set_lora_enabled(True)
+            pt_pos = _obs_slice(self.wm, self._orig_predict(z_src))[:, -1]
+            pt_neg = _obs_slice(self.wm, self._orig_predict(z_src_cf))[:, -1]
+            delta_t = float((pt_pos - pt_neg).pow(2).mean().sqrt().item())
+            return float(delta_t / (delta_0 + 1e-8))
+        finally:
+            self._set_lora_enabled(True)
+            self._apply_fast = prev_fast
 
     @torch.no_grad()
     def _eval_prequential_losses(self, obs_newest, act_newest) -> tuple:
@@ -328,59 +362,20 @@ class GHCTrainer(AdaJEPATrainer):
             self._apply_fast = prev_fast
         return e_slow, e_base
 
-    def _slow_lora_step(self, all_z: list, all_z_cf: list = None) -> tuple:
-        """Run anchored + action-sensitivity-preserved Slow LoRA update cleanly decoupled from delta_fast."""
+    def _slow_lora_step(self, all_z: list) -> list:
+        """Run anchored Slow LoRA gradient update cleanly decoupled from delta_fast."""
         prev_fast = self._apply_fast
         self._apply_fast = False
         self._set_lora_enabled(True)
         self._set_requires_grad(self.wm.predictor, self._ada_predictor_params, True)
         optimizer = self._persistent_optimizer if self.persistent_optim else self._make_optimizer()
-
-        # Prepare 1-step interventional pair (h_t, do(a_t)) vs (h_t, do(-a_t)) on newest window
-        z_src_s, z_cf_s, delta_0 = None, None, 0.0
-        if all_z_cf is not None and len(all_z) > 0:
-            z_last, z_cf_last = all_z[-1], all_z_cf[-1]
-            T_last = z_last.shape[1] - 1
-            if T_last >= 1:
-                w = min(self.wm.num_hist, T_last)
-                z_src_s = z_last[:, T_last - w : T_last]
-                z_cf_s = z_cf_last[:, T_last - w : T_last]
-                with torch.no_grad():
-                    self._set_lora_enabled(False)
-                    p0_pos = _obs_slice(self.wm, self._orig_predict(z_src_s))[:, -1]
-                    p0_neg = _obs_slice(self.wm, self._orig_predict(z_cf_s))[:, -1]
-                    delta_0 = float((p0_pos - p0_neg).pow(2).mean().sqrt().item())
-                    self._set_lora_enabled(True)
-
         step_losses = []
-        last_sens_ratio = 1.0
-        last_sens_hinge = 0.0
         try:
             for step in range(self.steps):
                 optimizer.zero_grad()
-                pred_loss = torch.stack(
+                loss = torch.stack(
                     [self._prediction_loss(z, detach_src=True, detach_tgt=True) for z in all_z]
                 ).mean()
-                loss = pred_loss
-
-                if z_src_s is not None and delta_0 > 1e-3:
-                    if self.use_sens_hinge and self.sens_lambda > 0.0:
-                        pt_pos = _obs_slice(self.wm, self._orig_predict(z_src_s))[:, -1]
-                        pt_neg = _obs_slice(self.wm, self._orig_predict(z_cf_s))[:, -1]
-                        delta_t = ((pt_pos - pt_neg).pow(2).mean() + 1e-12).sqrt()
-                        sens_ratio = delta_t / (delta_0 + 1e-8)
-                        sens_hinge = torch.relu(self.sens_tau - sens_ratio).pow(2)
-                        loss = pred_loss + self.sens_lambda * sens_hinge
-                        last_sens_ratio = float(sens_ratio.item())
-                        last_sens_hinge = float(sens_hinge.item())
-                    else:
-                        with torch.no_grad():
-                            pt_pos = _obs_slice(self.wm, self._orig_predict(z_src_s))[:, -1]
-                            pt_neg = _obs_slice(self.wm, self._orig_predict(z_cf_s))[:, -1]
-                            delta_t = float((pt_pos - pt_neg).pow(2).mean().sqrt().item())
-                            last_sens_ratio = float(delta_t / (delta_0 + 1e-8))
-                            last_sens_hinge = 0.0
-
                 loss.backward()
                 if self.use_anchor and self.grad_clip > 0.0:
                     torch.nn.utils.clip_grad_norm_(self._ada_predictor_params, self.grad_clip)
@@ -392,19 +387,12 @@ class GHCTrainer(AdaJEPATrainer):
                         shrink = max(0.0, 1.0 - self.anchor_decay)
                         for m in self.lora_modules:
                             m.lora_B.mul_(shrink)
-                step_losses.append(float(pred_loss.item()))
-                log.info(
-                    "GHC slow step %d/%d  pred_loss=%.6f  sens_ratio=%.3f  hinge=%.5f",
-                    step + 1,
-                    self.steps,
-                    step_losses[-1],
-                    last_sens_ratio,
-                    last_sens_hinge,
-                )
+                step_losses.append(float(loss.item()))
+                log.info("GHC slow step %d/%d  pred_loss=%.6f", step + 1, self.steps, step_losses[-1])
         finally:
             self._set_requires_grad(self.wm.predictor, self._ada_predictor_params, False)
             self._apply_fast = prev_fast
-        return step_losses, {"ghc/act_sens_ratio": last_sens_ratio, "ghc/sens_hinge": last_sens_hinge}
+        return step_losses
 
     @torch.no_grad()
     def _update_fast_l0(self, segments_z: list, act_seqs: list) -> dict:
@@ -494,35 +482,6 @@ class GHCTrainer(AdaJEPATrainer):
             self.last_diag = {}
             return []
 
-        # Mechanism 3: Warmup-Protected Multi-Chunk Prequential Neutral-Anchor CUSUM
-        e_slow, e_base = self._eval_prequential_losses(obs_seqs[-1], act_seqs[-1])
-        self._preq_slow_sum += e_slow
-        self._preq_base_sum += e_base
-        self._preq_count += 1
-
-        log_ratio = math.log((max(e_slow, 0.0) + 1e-6) / (max(e_base, 0.0) + 1e-6))
-        reset_fired = False
-        if self._preq_count >= self.cusum_window:
-            avg_slow = self._preq_slow_sum / self._preq_count
-            avg_base = self._preq_base_sum / self._preq_count
-            self._preq_slow_sum = 0.0
-            self._preq_base_sum = 0.0
-            self._preq_count = 0
-            if self._slow_updates >= self.cusum_warmup:
-                triggered, log_ratio, cusum_s = self.cusum.update(avg_slow, avg_base)
-                if self.use_reset_gate and triggered:
-                    log.info(
-                        "GHC Neutral-Anchor Reset TRIGGERED! avg_slow=%.5f > avg_base=%.5f "
-                        "(log_ratio=%.3f, S=%.3f, updates=%d)",
-                        avg_slow,
-                        avg_base,
-                        log_ratio,
-                        cusum_s,
-                        self._slow_updates,
-                    )
-                    self.reset_slow()
-                    reset_fired = True
-
         # Merge contiguous buffer segments once and encode once (encoder is frozen)
         if merge and len(obs_seqs) > 1:
             obs_merged, act_merged = self._merge_segments(obs_seqs, act_seqs)
@@ -545,8 +504,61 @@ class GHCTrainer(AdaJEPATrainer):
                 all_z.append(z)
                 all_z_cf.append(z_cf)
 
-        # Mechanism 2: Decoupled, Null-Space Anchored & Action-Sensitivity Preserved Slow LoRA update
-        step_losses, sens_diag = self._slow_lora_step(all_z, all_z_cf)
+        # Mechanism 3a: Warmup-Protected Multi-Chunk Prequential Neutral-Anchor CUSUM
+        e_slow, e_base = self._eval_prequential_losses(obs_seqs[-1], act_seqs[-1])
+        self._preq_slow_sum += e_slow
+        self._preq_base_sum += e_base
+        self._preq_count += 1
+
+        # Mechanism 3b: Zero-Env-Cost Interventional Action-Sensitivity Monitor (catches Lazy Identity Collapse)
+        sens_ratio = self._eval_action_sensitivity(all_z[-1], all_z_cf[-1])
+        self._sens_ema = (1.0 - self.sens_ema_beta) * self._sens_ema + self.sens_ema_beta * min(sens_ratio, 1.5)
+
+        log_ratio = math.log((max(e_slow, 0.0) + 1e-6) / (max(e_base, 0.0) + 1e-6))
+        reset_fired = False
+        reset_reason = 0  # 0=none, 1=cusum_neg_transfer, 2=sens_collapse
+        if self._preq_count >= self.cusum_window:
+            avg_slow = self._preq_slow_sum / self._preq_count
+            avg_base = self._preq_base_sum / self._preq_count
+            self._preq_slow_sum = 0.0
+            self._preq_base_sum = 0.0
+            self._preq_count = 0
+            if self._slow_updates >= self.cusum_warmup:
+                triggered, log_ratio, cusum_s = self.cusum.update(avg_slow, avg_base)
+                if self.use_reset_gate and triggered:
+                    log.info(
+                        "GHC Reset [CUSUM Negative Transfer]: avg_slow=%.5f > avg_base=%.5f "
+                        "(log_ratio=%.3f, S=%.3f, updates=%d)",
+                        avg_slow,
+                        avg_base,
+                        log_ratio,
+                        cusum_s,
+                        self._slow_updates,
+                    )
+                    self.reset_slow()
+                    reset_fired = True
+                    reset_reason = 1
+
+        if (
+            not reset_fired
+            and self.use_reset_gate
+            and self.use_sens_gate
+            and self._slow_updates >= self.cusum_warmup
+            and self._sens_ema < self.sens_collapse_thresh
+        ):
+            log.info(
+                "GHC Reset [Lazy Identity Collapse]: sens_ema=%.3f < thresh=%.2f (raw=%.3f, updates=%d)",
+                self._sens_ema,
+                self.sens_collapse_thresh,
+                sens_ratio,
+                self._slow_updates,
+            )
+            self.reset_slow()
+            reset_fired = True
+            reset_reason = 2
+
+        # Mechanism 2: Decoupled & Null-Space Anchored Slow LoRA update (pure MSE, zero gradient interference)
+        step_losses = self._slow_lora_step(all_z)
 
         # Mechanism 1: Orthogonalized Gated L0 Fast Shift update on post-update Slow residuals
         l0_diag = self._update_fast_l0(all_z, act_merged)
@@ -556,9 +568,11 @@ class GHCTrainer(AdaJEPATrainer):
             "ghc/slow_loss": float(e_slow),
             "ghc/log_err_ratio": float(log_ratio),
             "ghc/cusum_s": float(self.cusum.stat),
+            "ghc/act_sens_ratio": float(sens_ratio),
+            "ghc/act_sens_ema": float(self._sens_ema),
             "ghc/reset_triggered": 1 if reset_fired else 0,
+            "ghc/reset_reason": int(reset_reason),
             "ghc/lora_norm": self._lora_frobenius_norm(),
-            **sens_diag,
             **l0_diag,
         }
         return step_losses
