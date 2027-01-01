@@ -84,7 +84,7 @@ def summarize_run(recs):
     mse_in, mse_out, mse_all = [], [], []
     erank_2d, erank_net2d, erank_chunk, cos_conc = [], [], [], []
     cf_disp, lat_std = [], []
-    ghc_gates, ghc_resets = [], 0
+    ghc_gates, ghc_sens, ghc_resets = [], [], 0
     stuck_frac_num, stuck_frac_den = 0, 0
     fail_loss_drop, fail_total = 0, 0
     by_regime = {}
@@ -132,6 +132,8 @@ def summarize_run(recs):
                 lat_std.append(s["cf/true_latent_cost_std"])
             if "ghc/l0_gate" in s:
                 ghc_gates.append(s["ghc/l0_gate"])
+            if "ghc/act_sens_ratio" in s:
+                ghc_sens.append(s["ghc/act_sens_ratio"])
             if s.get("ghc/reset_triggered", 0):
                 ghc_resets += int(s["ghc/reset_triggered"])
 
@@ -156,6 +158,7 @@ def summarize_run(recs):
         "fail_loss_drop": f"{fail_loss_drop}/{fail_total}",
         "by_regime": {k: statistics.mean(v) * 100.0 for k, v in by_regime.items()},
         "ghc_gate": safe_mean(ghc_gates),
+        "ghc_sens": safe_mean(ghc_sens),
         "ghc_resets": ghc_resets,
     }
 
@@ -199,7 +202,7 @@ def main():
         frozen = summaries.get("frozen")
         header = (
             f"{'Method':<15} {'N':>4} {'SR(%)':>6} {'ΔFrozen [95% CI]':>22} "
-            f"{'ρ_lat':>6} {'ρ_phys':>6} {'cfMSE':>6} {'Warp':>6} {'eRkN':>5} {'Stuck%':>6} {'FailDrop':>9} {'g0':>5} {'Rst':>4}"
+            f"{'ρ_lat':>6} {'ρ_phys':>6} {'cfMSE':>6} {'Warp':>6} {'eRkN':>5} {'Stuck%':>6} {'FailDrop':>9} {'g0':>5} {'sR':>5} {'Rst':>4}"
         )
         print(header)
         print("-" * len(header))
@@ -216,12 +219,13 @@ def main():
                     )
                     ci_str = f"{d:+5.1f} [{lo:+5.1f},{hi:+5.1f}]"
             g0_str = f"{st['ghc_gate']:5.2f}" if st["ghc_gate"] == st["ghc_gate"] else "    -"
+            sr_str = f"{st['ghc_sens']:5.2f}" if st["ghc_sens"] == st["ghc_sens"] else "    -"
             rst_str = f"{st['ghc_resets']:4d}" if st["ghc_gate"] == st["ghc_gate"] else "   -"
             print(
                 f"{m:<15} {st['n_eps']:>4d} {st['sr']:>6.1f} {ci_str:>22} "
                 f"{st['rho_lat']:>6.3f} {st['rho_phys']:>6.3f} {st['mse_all']:>6.3f} "
                 f"{st['warp_ratio']:>6.2f} {st['erank_net2d']:>5.2f} "
-                f"{st['stuck_pct']:>6.1f} {st['fail_loss_drop']:>9} {g0_str} {rst_str}"
+                f"{st['stuck_pct']:>6.1f} {st['fail_loss_drop']:>9} {g0_str} {sr_str} {rst_str}"
             )
         # Optional per-regime breakdown (for tier3_stream)
         regimes = sorted({reg for st in summaries.values() if st for reg in st["by_regime"]})

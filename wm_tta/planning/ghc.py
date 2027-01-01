@@ -42,6 +42,20 @@ def _proprio_slice(wm, z: torch.Tensor) -> torch.Tensor:
     return z[:, :, 0:1, -(wm.proprio_dim + wm.action_dim) : -wm.action_dim]
 
 
+def _replace_action_emb(wm, z: torch.Tensor, act_cf: torch.Tensor) -> torch.Tensor:
+    """Swap action embedding slice inside encoded latent z without re-encoding images."""
+    act_emb = wm.encode_act(act_cf)
+    z_cf = z.clone()
+    if wm.concat_dim == 0:
+        z_cf[:, :, -1, :] = act_emb
+    else:
+        act_tiled = act_emb.unsqueeze(2).expand(-1, -1, z.shape[2], -1)
+        if getattr(wm, "num_action_repeat", 1) > 1:
+            act_tiled = act_tiled.repeat(1, 1, 1, wm.num_action_repeat)
+        z_cf[:, :, :, -wm.action_dim :] = act_tiled
+    return z_cf
+
+
 def compute_orthogonal_l0_gate(
     u_net: torch.Tensor,
     residuals: torch.Tensor,
@@ -155,11 +169,14 @@ class GHCTrainer(AdaJEPATrainer):
         l0_r2_thresh: float = 0.30,
         l0_min_div: float = 0.15,
         l0_min_windows: int = 3,
-        # Mechanism 2: Null-Space Anchored Slow LoRA
+        # Mechanism 2: Null-Space Anchored + Action-Sensitivity Preserved Slow LoRA
         use_anchor: bool = True,
         anchor_decay: float = 1e-3,
         grad_clip: float = 0.0,
         persistent_optim: bool = False,
+        use_sens_hinge: bool = True,
+        sens_tau: float = 0.70,
+        sens_lambda: float = 2.0,
         # Mechanism 3: Warmup-Protected Multi-Chunk Neutral-Anchor CUSUM Reset Gate
         use_reset_gate: bool = True,
         cusum_drift: float = 0.10,
@@ -185,6 +202,9 @@ class GHCTrainer(AdaJEPATrainer):
         self.anchor_decay = float(anchor_decay)
         self.grad_clip = float(grad_clip)
         self.persistent_optim = bool(persistent_optim)
+        self.use_sens_hinge = bool(use_sens_hinge)
+        self.sens_tau = float(sens_tau)
+        self.sens_lambda = float(sens_lambda)
 
         self.use_reset_gate = bool(use_reset_gate)
         self.cusum = NeutralAnchorCUSUM(
@@ -225,9 +245,9 @@ class GHCTrainer(AdaJEPATrainer):
         self._persistent_optimizer = self._make_optimizer() if self.persistent_optim else None
         n_params = sum(p.numel() for p in self._ada_predictor_params)
         log.info(
-            "GHCTrainer v2 initialized: %d LoRA modules (%d params, r=%d) | "
+            "GHCTrainer v3 initialized: %d LoRA modules (%d params, r=%d) | "
             "L0=%s(gated=%s, r2=%.2f, minN=%d) | Anchor=%s(decay=%.1e, clip=%.1f, persist_opt=%s) | "
-            "ResetGate=%s(drift=%.2f, thresh=%.2f, win=%d, warmup=%d)",
+            "SensHinge=%s(tau=%.2f, lam=%.2f) | ResetGate=%s(drift=%.2f, thresh=%.2f, win=%d, warmup=%d)",
             len(self.lora_modules),
             n_params,
             self.lora_rank,
@@ -239,6 +259,9 @@ class GHCTrainer(AdaJEPATrainer):
             self.anchor_decay,
             self.grad_clip,
             self.persistent_optim,
+            self.use_sens_hinge,
+            self.sens_tau,
+            self.sens_lambda,
             self.use_reset_gate,
             cusum_drift,
             cusum_threshold,
@@ -305,20 +328,59 @@ class GHCTrainer(AdaJEPATrainer):
             self._apply_fast = prev_fast
         return e_slow, e_base
 
-    def _slow_lora_step(self, all_z: list) -> list:
-        """Run anchored Slow LoRA gradient update cleanly decoupled from delta_fast."""
+    def _slow_lora_step(self, all_z: list, all_z_cf: list = None) -> tuple:
+        """Run anchored + action-sensitivity-preserved Slow LoRA update cleanly decoupled from delta_fast."""
         prev_fast = self._apply_fast
         self._apply_fast = False
         self._set_lora_enabled(True)
         self._set_requires_grad(self.wm.predictor, self._ada_predictor_params, True)
         optimizer = self._persistent_optimizer if self.persistent_optim else self._make_optimizer()
+
+        # Prepare 1-step interventional pair (h_t, do(a_t)) vs (h_t, do(-a_t)) on newest window
+        z_src_s, z_cf_s, delta_0 = None, None, 0.0
+        if all_z_cf is not None and len(all_z) > 0:
+            z_last, z_cf_last = all_z[-1], all_z_cf[-1]
+            T_last = z_last.shape[1] - 1
+            if T_last >= 1:
+                w = min(self.wm.num_hist, T_last)
+                z_src_s = z_last[:, T_last - w : T_last]
+                z_cf_s = z_cf_last[:, T_last - w : T_last]
+                with torch.no_grad():
+                    self._set_lora_enabled(False)
+                    p0_pos = _obs_slice(self.wm, self._orig_predict(z_src_s))[:, -1]
+                    p0_neg = _obs_slice(self.wm, self._orig_predict(z_cf_s))[:, -1]
+                    delta_0 = float((p0_pos - p0_neg).pow(2).mean().sqrt().item())
+                    self._set_lora_enabled(True)
+
         step_losses = []
+        last_sens_ratio = 1.0
+        last_sens_hinge = 0.0
         try:
             for step in range(self.steps):
                 optimizer.zero_grad()
-                loss = torch.stack(
+                pred_loss = torch.stack(
                     [self._prediction_loss(z, detach_src=True, detach_tgt=True) for z in all_z]
                 ).mean()
+                loss = pred_loss
+
+                if z_src_s is not None and delta_0 > 1e-3:
+                    if self.use_sens_hinge and self.sens_lambda > 0.0:
+                        pt_pos = _obs_slice(self.wm, self._orig_predict(z_src_s))[:, -1]
+                        pt_neg = _obs_slice(self.wm, self._orig_predict(z_cf_s))[:, -1]
+                        delta_t = ((pt_pos - pt_neg).pow(2).mean() + 1e-12).sqrt()
+                        sens_ratio = delta_t / (delta_0 + 1e-8)
+                        sens_hinge = torch.relu(self.sens_tau - sens_ratio).pow(2)
+                        loss = pred_loss + self.sens_lambda * sens_hinge
+                        last_sens_ratio = float(sens_ratio.item())
+                        last_sens_hinge = float(sens_hinge.item())
+                    else:
+                        with torch.no_grad():
+                            pt_pos = _obs_slice(self.wm, self._orig_predict(z_src_s))[:, -1]
+                            pt_neg = _obs_slice(self.wm, self._orig_predict(z_cf_s))[:, -1]
+                            delta_t = float((pt_pos - pt_neg).pow(2).mean().sqrt().item())
+                            last_sens_ratio = float(delta_t / (delta_0 + 1e-8))
+                            last_sens_hinge = 0.0
+
                 loss.backward()
                 if self.use_anchor and self.grad_clip > 0.0:
                     torch.nn.utils.clip_grad_norm_(self._ada_predictor_params, self.grad_clip)
@@ -330,12 +392,19 @@ class GHCTrainer(AdaJEPATrainer):
                         shrink = max(0.0, 1.0 - self.anchor_decay)
                         for m in self.lora_modules:
                             m.lora_B.mul_(shrink)
-                step_losses.append(float(loss.item()))
-                log.info("GHC slow step %d/%d  pred_loss=%.6f", step + 1, self.steps, step_losses[-1])
+                step_losses.append(float(pred_loss.item()))
+                log.info(
+                    "GHC slow step %d/%d  pred_loss=%.6f  sens_ratio=%.3f  hinge=%.5f",
+                    step + 1,
+                    self.steps,
+                    step_losses[-1],
+                    last_sens_ratio,
+                    last_sens_hinge,
+                )
         finally:
             self._set_requires_grad(self.wm.predictor, self._ada_predictor_params, False)
             self._apply_fast = prev_fast
-        return step_losses
+        return step_losses, {"ghc/act_sens_ratio": last_sens_ratio, "ghc/sens_hinge": last_sens_hinge}
 
     @torch.no_grad()
     def _update_fast_l0(self, segments_z: list, act_seqs: list) -> dict:
@@ -461,10 +530,23 @@ class GHCTrainer(AdaJEPATrainer):
             obs_merged, act_merged = obs_seqs, act_seqs
 
         with torch.no_grad():
-            all_z = [self.wm.encode(*self._prepare_segment(o, a)).detach() for o, a in zip(obs_merged, act_merged)]
+            all_z, all_z_cf = [], []
+            for o, a in zip(obs_merged, act_merged):
+                obs_d, act_d = self._prepare_segment(o, a)
+                z = self.wm.encode(obs_d, act_d).detach()
+                # Interventional counterfactual: negate ONLY the final step's action (do(a_{T-1} = -a_{T-1}))
+                T_seg = z.shape[1] - 1
+                if T_seg >= 1:
+                    act_cf = act_d.clone()
+                    act_cf[:, T_seg - 1 : T_seg] = -act_d[:, T_seg - 1 : T_seg]
+                    z_cf = _replace_action_emb(self.wm, z, act_cf).detach()
+                else:
+                    z_cf = z
+                all_z.append(z)
+                all_z_cf.append(z_cf)
 
-        # Mechanism 2: Decoupled & Null-Space Anchored Slow LoRA update
-        step_losses = self._slow_lora_step(all_z)
+        # Mechanism 2: Decoupled, Null-Space Anchored & Action-Sensitivity Preserved Slow LoRA update
+        step_losses, sens_diag = self._slow_lora_step(all_z, all_z_cf)
 
         # Mechanism 1: Orthogonalized Gated L0 Fast Shift update on post-update Slow residuals
         l0_diag = self._update_fast_l0(all_z, act_merged)
@@ -476,6 +558,7 @@ class GHCTrainer(AdaJEPATrainer):
             "ghc/cusum_s": float(self.cusum.stat),
             "ghc/reset_triggered": 1 if reset_fired else 0,
             "ghc/lora_norm": self._lora_frobenius_norm(),
+            **sens_diag,
             **l0_diag,
         }
         return step_losses
