@@ -12,6 +12,11 @@ class PushTWrapper(PushTEnv):
             color="LightSlateGray",
             agent_color="RoyalBlue",
             goal_color=None,
+            const_force_x=0.0,
+            const_force_y=0.0,
+            action_rot_deg=0.0,
+            space_damping=None,
+            damping=None,
         ):
         super().__init__(
             with_velocity=with_velocity,
@@ -19,6 +24,11 @@ class PushTWrapper(PushTEnv):
             color=color,
             agent_color=agent_color,
             goal_color=goal_color,
+            damping=damping,
+            const_force_x=const_force_x,
+            const_force_y=const_force_y,
+            action_rot_deg=action_rot_deg,
+            space_damping=space_damping,
         )
         self.action_dim = self.action_space.shape[0]
     
@@ -118,6 +128,49 @@ class PushTWrapper(PushTEnv):
         dones = np.stack(dones)
         infos = aggregate_dct(infos)
         return obses, rewards, dones, infos
+
+    def probe_action_fan(self, cur_state, actions_batch, step_count=0, render=True):
+        """Roll out K counterfactual action sequences from cur_state without disturbing real episode state."""
+        saved_agent_pos = tuple(self.agent.position)
+        saved_agent_vel = tuple(self.agent.velocity)
+        saved_block_pos = tuple(self.block.position)
+        saved_block_ang = float(self.block.angle)
+        saved_block_vel = tuple(self.block.velocity)
+        saved_block_angvel = float(self.block.angular_velocity)
+        saved_cov = list(self.coverage_arr)
+        saved_latest_act = None if self.latest_action is None else np.array(self.latest_action, copy=True)
+
+        final_visuals, final_proprios, final_states = [], [], []
+        try:
+            for seq in actions_batch:
+                self.agent.position = saved_agent_pos
+                self.agent.velocity = saved_agent_vel
+                self.block.angle = saved_block_ang
+                self.block.position = saved_block_pos
+                self.block.velocity = saved_block_vel
+                self.block.angular_velocity = saved_block_angvel
+                self.coverage_arr = list(saved_cov)
+                obs, info = None, None
+                for a in seq:
+                    obs, _, _, info = self.step(a)
+                final_states.append(info["state"].copy())
+                final_proprios.append(obs["proprio"].copy())
+                if render:
+                    final_visuals.append(obs["visual"].copy())
+        finally:
+            self.agent.position = saved_agent_pos
+            self.agent.velocity = saved_agent_vel
+            self.block.angle = saved_block_ang
+            self.block.position = saved_block_pos
+            self.block.velocity = saved_block_vel
+            self.block.angular_velocity = saved_block_angvel
+            self.coverage_arr = saved_cov
+            self.latest_action = saved_latest_act
+
+        obses = {"proprio": np.stack(final_proprios, axis=0)}
+        if render and final_visuals:
+            obses["visual"] = np.stack(final_visuals, axis=0)
+        return obses, np.stack(final_states, axis=0)
 
     def rollout(self, seed, init_state, actions):
         """

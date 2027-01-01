@@ -183,9 +183,10 @@ class CounterfactualDiagnosticProbe:
         pred_z_next = {k: v[:, -1:] for k, v in pred_z_obses.items()}
         pred_costs = self.objective_fn(pred_z_next, z_obs_g_rep).detach().cpu().numpy()
 
-        # Physical costs & displacement across counterfactual fan (diagnoses 10x mass SNR cliff)
-        true_phys_costs = np.linalg.norm(true_final_states[:, :2] - state_g[:2], axis=-1)
-        cf_disps = np.linalg.norm(true_final_states[:, :2] - cur_state[:2], axis=-1)
+        # Physical costs & displacement across counterfactual fan ([:4] for PushObj agent+block, [:2] for PointMaze)
+        pos_dim = 4 if cur_state.shape[-1] >= 5 else 2
+        true_phys_costs = np.linalg.norm(true_final_states[:, :pos_dim] - state_g[:pos_dim], axis=-1)
+        cf_disps = np.linalg.norm(true_final_states[:, :pos_dim] - cur_state[:pos_dim], axis=-1)
 
         best_pred_idx = int(np.argmin(pred_costs))
         top1_phys_regret = float(true_phys_costs[best_pred_idx] - np.min(true_phys_costs))

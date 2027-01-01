@@ -1,0 +1,99 @@
+defaults:
+  - _self_
+
+hydra:
+  run:
+    dir: eval_outputs/${replace_slash:${model_name}}/phase4_${planner.adapt.mode}_seed${seed}
+  sweep:
+    dir: eval_outputs/${replace_slash:${model_name}}/phase4_${planner.adapt.mode}_seed${seed}
+    subdir: ${hydra.job.num}
+
+ckpt_base_path: ./checkpoints/pushobj_shape_shift
+model_name: pushobj_shape_shift
+model_epoch: latest
+
+seed: 53
+n_evals: 50
+goal_source: 'segments'
+eval_data_path: ./data/pushobj_eval/val_T/plan_targets.pkl
+ood_corruption: null
+ood_level: null
+env_kwargs_override: null
+use_single_serial_env: true
+skip_final_replay: true
+goal_H: 25
+n_plot_samples: 0
+decode_for_viz: false
+num_start_frames: 1
+debug_dset_init: false
+wandb_logging: false
+
+objective:
+  _target_: planning.objectives.create_objective_fn
+  alpha: 1
+  base: 2
+  mode: staged
+
+planner:
+  _target_: planning.adajepa_mpc.AdaJEPAMPCPlanner
+  max_iter: 20
+  n_taken_actions: 5
+  resume: true
+  shift_stream: null
+  shift_stream_block_size: 1
+
+  adapt:
+    mode: residual                 # layer | residual | shift_online | sft_jepa | ghc
+    lr: 1e-2
+    steps: 1
+    optimizer: adam
+    finetune_every: 1
+    replay_buffer: recent5
+    finetune_encoder: true
+    encoder_lr: 1e-5
+    last_layer_only: true
+    predictor_block: last
+    encoder_last_layer_only: true
+    shift_ema: 0.7
+    lora_rank: 8
+    lora_alpha: 16.0
+    reset_slow_each_episode: false
+    # Locked GHC v1.0 hyperparameters (ZERO per-environment retuning!)
+    enable_l0: true
+    use_l0_gate: true
+    l0_r2_thresh: 0.30
+    l0_min_div: 0.15
+    l0_min_windows: 3
+    use_anchor: true
+    anchor_decay: 1e-3
+    grad_clip: 0.0
+    persistent_optim: false
+    use_reset_gate: true
+    cusum_drift: 0.10
+    cusum_threshold: 0.80
+    cusum_eps: 0.02
+    cusum_max_step: 0.60
+    cusum_window: 3
+    cusum_warmup: 25
+    use_sens_gate: false
+    sens_collapse_thresh: 0.55
+    sens_ema_beta: 0.10
+
+  probe:
+    enabled: true
+    every: 10
+    n_fan: 16
+    horizon_chunks: 5
+    render_latent: true
+
+  reuse_actions: true
+
+  sub_planner:
+    target: planning.cem.CEMPlanner
+    horizon: 25
+    topk: 30
+    num_samples: 200
+    var_scale: 1
+    opt_steps: 10
+    eval_every: -1
+  name: phase4_pushobj

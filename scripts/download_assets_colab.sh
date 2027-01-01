@@ -52,6 +52,26 @@ if [ ! -d "${LOCAL_ASSETS}/data/point_maze_medium" ]; then
     fi
 fi
 
+# Also unzip PushObj checkpoint & eval targets (already included in upstream CKPT_FOLDER_URL)
+PUSHOBJ_CKPT_ZIP=$(find "${DRIVE_ASSETS}" -name "pushobj_shape_shift.zip" 2>/dev/null | head -n 1 || true)
+if [ -n "${PUSHOBJ_CKPT_ZIP}" ] && [ ! -f "${LOCAL_ASSETS}/checkpoints/pushobj_shape_shift/hydra.yaml" ]; then
+    echo "=== Unzipping PushObj checkpoint to ${LOCAL_ASSETS}/checkpoints ==="
+    unzip -qo "${PUSHOBJ_CKPT_ZIP}" -d "${LOCAL_ASSETS}/checkpoints"
+fi
+
+PUSHOBJ_DATA_ZIP=$(find "${DRIVE_ASSETS}" -name "pushobj_eval.zip" 2>/dev/null | head -n 1 || true)
+if [ -n "${PUSHOBJ_DATA_ZIP}" ] && [ ! -d "${LOCAL_ASSETS}/data/pushobj_eval" ]; then
+    echo "=== Unzipping PushObj eval targets to ${LOCAL_ASSETS}/data ==="
+    mkdir -p "${LOCAL_ASSETS}/data/_tmp_po"
+    unzip -qo "${PUSHOBJ_DATA_ZIP}" -d "${LOCAL_ASSETS}/data/_tmp_po"
+    if [ -d "${LOCAL_ASSETS}/data/_tmp_po/pushobj_eval" ]; then
+        mv "${LOCAL_ASSETS}/data/_tmp_po/pushobj_eval" "${LOCAL_ASSETS}/data/pushobj_eval"
+        rm -rf "${LOCAL_ASSETS}/data/_tmp_po"
+    else
+        mv "${LOCAL_ASSETS}/data/_tmp_po" "${LOCAL_ASSETS}/data/pushobj_eval"
+    fi
+fi
+
 if [ -d "${WORK_REPO}" ]; then
     rm -rf "${WORK_REPO}/checkpoints" "${WORK_REPO}/data"
     ln -sfn "${LOCAL_ASSETS}/checkpoints" "${WORK_REPO}/checkpoints"

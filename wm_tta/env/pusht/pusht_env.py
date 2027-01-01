@@ -381,11 +381,19 @@ class PushTEnv(gym.Env):
         color="LightSlateGray",
         agent_color="RoyalBlue",
         goal_color=None,  # None => default ("LightGreen" with target, else "White")
+        const_force_x=0.0,
+        const_force_y=0.0,
+        action_rot_deg=0.0,
+        space_damping=None,
     ):
         self.shape = shape
         self.color = color
         self.agent_color = agent_color
         self.goal_color_override = goal_color
+        self.const_force_x = float(const_force_x)
+        self.const_force_y = float(const_force_y)
+        self.action_rot_deg = float(action_rot_deg)
+        self.space_damping_override = None if space_damping is None else float(space_damping)
         self._seed = None
         self.seed()
         self.window_size = ws = 512  # The size of the PyGame window
@@ -440,11 +448,30 @@ class PushTEnv(gym.Env):
         self.reset_to_state = reset_to_state
         self.coverage_arr = []
 
+    def set_shift_params(self, params=None, **kwargs):
+        """Dynamically update PushObj shift parameters (accepts dict or kwargs)."""
+        cfg = dict(params) if isinstance(params, dict) else {}
+        cfg.update(kwargs)
+        self.const_force_x = float(cfg.get("const_force_x", 0.0))
+        self.const_force_y = float(cfg.get("const_force_y", 0.0))
+        self.action_rot_deg = float(cfg.get("action_rot_deg", 0.0))
+        sd = cfg.get("space_damping", cfg.get("damping", None))
+        self.space_damping_override = None if sd is None else float(sd)
+        if self.space is not None:
+            if self.space_damping_override is not None:
+                self.space.damping = self.space_damping_override
+            elif self.damping is not None:
+                self.space.damping = self.damping
+            else:
+                self.space.damping = 0.0
+
     def reset(self):
         self._setup()
         if self.block_cog is not None:
             self.block.center_of_gravity = self.block_cog
-        if self.damping is not None:
+        if self.space_damping_override is not None:
+            self.space.damping = self.space_damping_override
+        elif self.damping is not None:
             self.space.damping = self.damping
 
         # use legacy RandomState for compatibility
@@ -492,7 +519,17 @@ class PushTEnv(gym.Env):
         self.n_contact_points = 0
         n_steps = self.sim_hz // self.control_hz
         if action is not None:
-            action = np.array(action) * self.action_scale
+            act_arr = np.array(action, dtype=np.float64).copy()
+            if getattr(self, "action_rot_deg", 0.0) != 0.0:
+                rad = np.deg2rad(self.action_rot_deg)
+                c_r, s_r = np.cos(rad), np.sin(rad)
+                ax, ay = act_arr[0], act_arr[1]
+                act_arr[0] = c_r * ax - s_r * ay
+                act_arr[1] = s_r * ax + c_r * ay
+            if getattr(self, "const_force_x", 0.0) != 0.0 or getattr(self, "const_force_y", 0.0) != 0.0:
+                act_arr[0] += self.const_force_x
+                act_arr[1] += self.const_force_y
+            action = act_arr * self.action_scale
             if self.relative:
                 action = self.agent.position + action
             self.latest_action = action
