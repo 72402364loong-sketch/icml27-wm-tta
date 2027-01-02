@@ -46,6 +46,13 @@ def _proprio_slice(wm, z: torch.Tensor) -> torch.Tensor:
     return z[:, :, 0:1, -(wm.proprio_dim + wm.action_dim) : -wm.action_dim]
 
 
+def _act_slice(wm, z: torch.Tensor) -> torch.Tensor:
+    """Extract per-(batch, time) action embedding slice from encoded latent z -> (B, T, D_act)."""
+    if wm.concat_dim == 0:
+        return z[:, :, -1, :]
+    return z[:, :, 0, -wm.action_dim :]
+
+
 def _replace_action_emb(wm, z: torch.Tensor, act_cf: torch.Tensor) -> torch.Tensor:
     """Swap action embedding slice inside encoded latent z without re-encoding images."""
     act_emb = wm.encode_act(act_cf)
@@ -166,9 +173,11 @@ class GHCTrainer(AdaJEPATrainer):
         lora_rank: int = 8,
         lora_alpha: float = 16.0,
         frameskip: int = 5,
-        # Mechanism 1: Orthogonalized Gated L0 Fast Shift
+        # Mechanism 1: Orthogonalized Gated + Rank-1 Action-Projected L0 Fast Shift
         enable_l0: bool = True,
         use_l0_gate: bool = True,
+        use_dir_proj: bool = False,
+        couple_slow_fast: bool = False,
         fast_ema_beta: float = 0.7,
         l0_r2_thresh: float = 0.30,
         l0_min_div: float = 0.15,
@@ -197,6 +206,8 @@ class GHCTrainer(AdaJEPATrainer):
 
         self.enable_l0 = bool(enable_l0)
         self.use_l0_gate = bool(use_l0_gate)
+        self.use_dir_proj = bool(use_dir_proj)
+        self.couple_slow_fast = bool(couple_slow_fast)
         self.fast_ema_beta = float(fast_ema_beta)
         self.l0_r2_thresh = float(l0_r2_thresh)
         self.l0_min_div = float(l0_min_div)
@@ -223,6 +234,9 @@ class GHCTrainer(AdaJEPATrainer):
 
         self.lora_modules = inject_predictor_lora(wm.predictor, rank=self.lora_rank, alpha=self.lora_alpha)
         self.delta_fast = None
+        self._l0_gate = 0.0
+        self._act_mid = None
+        self._act_dir = None
         self._apply_fast = True
         self._orig_predict = wm.predict
         self._persistent_optimizer = None
@@ -236,7 +250,16 @@ class GHCTrainer(AdaJEPATrainer):
         def predict_ghc(z):
             out = self._orig_predict(z)
             if self._apply_fast and self.delta_fast is not None:
-                out = _add_obs_delta(wm, out, self.delta_fast.to(out.device, out.dtype))
+                delta = self.delta_fast.to(out.device, out.dtype)
+                if self.use_dir_proj and self._act_mid is not None and self._act_dir is not None:
+                    e_a = _act_slice(wm, z).to(out.dtype)  # (B, T, D_act)
+                    mid = self._act_mid.to(out.device, out.dtype)
+                    d_dir = self._act_dir.to(out.device, out.dtype)
+                    denom = d_dir.pow(2).sum() + 1e-6
+                    alpha = ((e_a - mid) * d_dir).sum(dim=-1).div(denom).clamp(-1.0, 1.0)  # (B, T)
+                    w_bt = self._l0_gate + (1.0 - self._l0_gate) * alpha  # (B, T)
+                    delta = w_bt.unsqueeze(-1).unsqueeze(-1) * delta
+                out = _add_obs_delta(wm, out, delta)
             return out
 
         wm.predict = predict_ghc
@@ -297,6 +320,9 @@ class GHCTrainer(AdaJEPATrainer):
     def reset(self):
         """Episode boundary reset: reset episode-local Fast offset & prequential window."""
         self.delta_fast = None
+        self._l0_gate = 0.0
+        self._act_mid = None
+        self._act_dir = None
         self._preq_slow_sum = 0.0
         self._preq_base_sum = 0.0
         self._preq_count = 0
@@ -309,6 +335,9 @@ class GHCTrainer(AdaJEPATrainer):
         for m in self.lora_modules:
             m.reset_lora()
         self.delta_fast = None
+        self._l0_gate = 0.0
+        self._act_mid = None
+        self._act_dir = None
         self.cusum.reset()
         self._slow_updates = 0
         self._preq_slow_sum = 0.0
@@ -363,9 +392,9 @@ class GHCTrainer(AdaJEPATrainer):
         return e_slow, e_base
 
     def _slow_lora_step(self, all_z: list) -> list:
-        """Run anchored Slow LoRA gradient update cleanly decoupled from delta_fast."""
+        """Run anchored Slow LoRA gradient update (decoupled or coupled with detached Fast offset)."""
         prev_fast = self._apply_fast
-        self._apply_fast = False
+        self._apply_fast = bool(self.couple_slow_fast)
         self._set_lora_enabled(True)
         self._set_requires_grad(self.wm.predictor, self._ada_predictor_params, True)
         optimizer = self._persistent_optimizer if self.persistent_optim else self._make_optimizer()
@@ -464,6 +493,29 @@ class GHCTrainer(AdaJEPATrainer):
             min_div_u=self.l0_min_div,
             r2_thresh=self.l0_r2_thresh,
         )
+        self._l0_gate = float(gate)
+
+        if self.use_dir_proj:
+            # Rank-1 Action-Projected Fast Shift: preserve 100% on-cone Integral feedback
+            # while projecting the (1 - g0) 1st-order residual along the exact (+u_bar, -u_bar) axis!
+            if self.delta_fast is None:
+                self.delta_fast = mean_err.detach().clone()
+            else:
+                self.delta_fast = (1.0 - self.fast_ema_beta) * self.delta_fast + self.fast_ema_beta * mean_err.detach()
+            raw_acts = [a[0].to(self.device).float() for a in act_seqs if a.shape[1] >= 1]
+            if raw_acts:
+                act_dtype = next(self.wm.action_encoder.parameters()).dtype
+                a_mean = torch.cat(raw_acts, dim=0).mean(dim=0, keepdim=True).unsqueeze(0).to(act_dtype)  # (1, 1, F*d_a)
+                e_pos = self.wm.encode_act(a_mean)[0, 0]
+                e_neg = self.wm.encode_act(-a_mean)[0, 0]
+                if self.wm.concat_dim == 1 and getattr(self.wm, "num_action_repeat", 1) > 1:
+                    e_pos = e_pos.repeat(self.wm.num_action_repeat)
+                    e_neg = e_neg.repeat(self.wm.num_action_repeat)
+                self._act_mid = (0.5 * (e_pos + e_neg)).detach()
+                self._act_dir = (0.5 * (e_pos - e_neg)).detach()
+            diag["ghc/l0_norm"] = float(self.delta_fast.norm().item())
+            return diag
+
         if gate <= 0.0:
             self.delta_fast = None
             diag["ghc/l0_norm"] = 0.0

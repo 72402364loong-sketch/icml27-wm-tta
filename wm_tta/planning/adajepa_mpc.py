@@ -96,6 +96,8 @@ class AdaJEPAMPCPlanner(MPCPlanner):
                 frameskip=self.evaluator.frameskip,
                 enable_l0=bool(adapt.get("enable_l0", True)),
                 use_l0_gate=bool(adapt.get("use_l0_gate", True)),
+                use_dir_proj=bool(adapt.get("use_dir_proj", False)),
+                couple_slow_fast=bool(adapt.get("couple_slow_fast", False)),
                 fast_ema_beta=float(adapt.get("shift_ema", 0.7)),
                 l0_r2_thresh=float(adapt.get("l0_r2_thresh", 0.30)),
                 l0_min_div=float(adapt.get("l0_min_div", 0.15)),
