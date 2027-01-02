@@ -14,6 +14,7 @@ OUT_ROOT="${OUT_ROOT:-/content/drive/MyDrive/icml27_wm_tta/runs/phase1_kg}"
 N_EVALS="${N_EVALS:-50}"
 SEED="${SEED:-53}"
 PROBE_EVERY="${PROBE_EVERY:-2}"
+PROBE_ENABLED="${PROBE_ENABLED:-true}"
 
 SHIFTS="${SHIFTS:-tier1_force tier2_damp50 tier2_dens10 tier2_rot45 tier3_dual tier3_stream}"
 METHODS="${METHODS:-frozen shift_online alra adajepa_last sft_jepa}"
@@ -229,6 +230,7 @@ PYEOF
         "eval_data_path=${WM_DIR}/data/point_maze_medium" \
         "n_evals=${N_EVALS}" \
         "seed=${SEED}" \
+        "planner.probe.enabled=${PROBE_ENABLED}" \
         "planner.probe.every=${PROBE_EVERY}" \
         "${method_args[@]}" \
         "${shift_args[@]}"
