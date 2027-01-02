@@ -61,6 +61,8 @@ planner:
     # Locked GHC v1.0 hyperparameters (ZERO per-environment retuning!)
     enable_l0: true
     use_l0_gate: true
+    use_dir_proj: false
+    couple_slow_fast: false
     l0_r2_thresh: 0.30
     l0_min_div: 0.15
     l0_min_windows: 3
